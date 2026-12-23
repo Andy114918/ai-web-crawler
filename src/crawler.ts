@@ -444,7 +444,7 @@ function explainStatus(status: number): string {
 }
 
 function looksBlocked(title: string, markdown: string): boolean {
-	return markdown.length < 1500 && /^(just a moment|attention required|access denied|are you a robot|verify you are human|security check|pardon our interruption)/i.test(title);
+	return markdown.length < 1500 && /^(just a moment|attention required|access denied|are you a robot|verify you are human|security check|client challenge|pardon our interruption)/i.test(title);
 }
 
 async function readBody(res: Response): Promise<Uint8Array> {

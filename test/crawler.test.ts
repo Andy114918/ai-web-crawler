@@ -60,9 +60,10 @@ describe("scrape", () => {
 		expect(w.log.some((u) => u.includes("169.254"))).toBe(false);
 	});
 	it("explains refusals and bot checks, and saves neither", async () => {
-		const w = fakeWeb({ [`${S}/a`]: { status: 403 }, [`${S}/b`]: html("Just a moment...", "Checking your browser") });
+		const w = fakeWeb({ [`${S}/a`]: { status: 403 }, [`${S}/b`]: html("Just a moment...", "Checking your browser"), [`${S}/c`]: html("Client Challenge", "A required part of this site couldn't load.") });
 		await expect(w.crawler.scrape(`${S}/a`)).rejects.toThrow(/refuses/);
 		await expect(w.crawler.scrape(`${S}/b`)).rejects.toThrow(/bot check/);
+		await expect(w.crawler.scrape(`${S}/c`)).rejects.toThrow(/bot check/);
 		expect(await w.crawler.store.search("checking", undefined, 5)).toEqual([]);
 	});
 	it("opens a browser only for pages that need one", async () => {
