@@ -1,0 +1,2 @@
+dist/crawler.mjs -diff linguist-generated=true
+* text=auto eol=lf

@@ -1,0 +1,38 @@
+{
+  "name": "ai-web-crawler",
+  "version": "0.1.0",
+  "description": "Your own web crawler for AI tools: scrape, crawl, map and search websites over MCP. No API key, no credits.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Andy114918/ai-web-crawler.git"
+  },
+  "bin": {
+    "ai-web-crawler": "dist/crawler.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "type-check": "tsc",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.3.1",
+    "@modelcontextprotocol/server": "^2.3.1",
+    "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
+    "htmlparser2": "^12.0.0",
+    "robots-parser": "^3.1.2",
+    "typescript": "^6.0.3",
+    "undici": "^8.14.1",
+    "unpdf": "^3.1.0",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
+  }
+}
