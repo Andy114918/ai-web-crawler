@@ -1,5 +1,7 @@
 # ai-web-crawler
 
+![Demo: reading a page, reading it again from the saved copy, then crawling a site](docs/demo.gif)
+
 **Your own web crawler, inside your AI tool.** Ask Claude, Cursor, VS Code or any other MCP app to read a page, crawl a site, or tell you what changed. No API key, no credits, no company in the middle.
 
 | Tool | What it does |
@@ -12,6 +14,24 @@
 | `check_changes` | Shows which text was added or removed since the last visit |
 
 Pages are saved on your computer, so asking again is instant. When a saved copy gets old, the crawler asks the site whether the page changed and downloads it again only if it did (on sites that support that).
+
+## Quickstart: 5 minutes
+
+With [Node.js 22.19+](https://nodejs.org) and Git installed:
+
+```bash
+git clone https://github.com/Andy114918/ai-web-crawler.git
+cd ai-web-crawler
+node dist/crawler.mjs scrape https://example.com
+```
+
+Then connect it to your AI app. For Claude Code, from the same folder:
+
+```bash
+claude mcp add --scope user web-crawler -- node "$PWD/dist/crawler.mjs"
+```
+
+Using Claude Desktop, Cursor or VS Code? See [Set it up yourself](#set-it-up-yourself), step 3.
 
 ## What you need to install
 
