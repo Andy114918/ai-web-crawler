@@ -1,0 +1,70 @@
+{
+  "manifest_version": "0.3",
+  "name": "ai-web-crawler",
+  "display_name": "AI Web Crawler",
+  "version": "0.1.0",
+  "description": "Read, crawl and search websites from your own computer, and see what changed. No API key.",
+  "author": {
+    "name": "Anirudh Edupuganti",
+    "url": "https://github.com/Andy114918"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Andy114918/ai-web-crawler.git"
+  },
+  "homepage": "https://github.com/Andy114918/ai-web-crawler",
+  "support": "https://github.com/Andy114918/ai-web-crawler/issues",
+  "server": {
+    "type": "node",
+    "entry_point": "dist/crawler.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/dist/crawler.mjs"
+      ]
+    }
+  },
+  "tools": [
+    {
+      "name": "scrape",
+      "description": "Read one page as clean Markdown"
+    },
+    {
+      "name": "batch_scrape",
+      "description": "Read up to 10 pages at once"
+    },
+    {
+      "name": "crawl",
+      "description": "Follow a site's links and save the pages"
+    },
+    {
+      "name": "map",
+      "description": "List a site's pages from its sitemaps"
+    },
+    {
+      "name": "search_saved",
+      "description": "Search everything already read"
+    },
+    {
+      "name": "check_changes",
+      "description": "Show what changed since the last visit"
+    }
+  ],
+  "keywords": [
+    "web-crawler",
+    "web-scraper",
+    "markdown",
+    "mcp"
+  ],
+  "license": "MIT",
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=22.19.0"
+    }
+  }
+}

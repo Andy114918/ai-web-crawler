@@ -15,6 +15,14 @@
 
 Pages are saved on your computer, so asking again is instant. When a saved copy gets old, the crawler asks the site whether the page changed and downloads it again only if it did (on sites that support that).
 
+## Claude Desktop: install with one file
+
+1. Download [`ai-web-crawler.mcpb`](https://github.com/Andy114918/ai-web-crawler/releases/latest/download/ai-web-crawler.mcpb).
+2. In Claude Desktop, open the **Extensions** settings, choose **Advanced settings → Install Extension**, and pick the file.
+3. In a new chat, say: *Use AI Web Crawler to read example.com*.
+
+It needs Node.js 22.19 or newer. For other apps, use the quickstart below.
+
 ## Quickstart: 5 minutes
 
 With [Node.js 22.19+](https://nodejs.org) and Git installed:
@@ -240,6 +248,7 @@ src/cli.ts       starts the MCP server, and the command-line tool
 npm install
 npm run type-check
 npm run build   # rebuilds dist/crawler.mjs; commit it with your change
+npm run bundle  # packs ai-web-crawler.mcpb and updates server.json, for a release
 npm test
 ```
 
