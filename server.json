@@ -1,0 +1,40 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Andy114918/ai-web-crawler",
+  "title": "AI Web Crawler",
+  "description": "Read, crawl and search websites from your own computer, and see what changed. No API key.",
+  "repository": {
+    "url": "https://github.com/Andy114918/ai-web-crawler",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/Andy114918/ai-web-crawler/releases/download/v0.1.0/ai-web-crawler.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "a5ee3968c9c9310e13f4bd1bb0a8981624e8e1a7d0e3966e6a5b47bf2fb72a84",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "CRAWLER_DATA",
+          "description": "Folder for saved pages. Default: .ai-web-crawler in your home folder",
+          "format": "filepath",
+          "isRequired": false
+        },
+        {
+          "name": "CRAWLER_BROWSER",
+          "description": "Path to a Chromium-based browser, or 'off' to never use one",
+          "isRequired": false
+        },
+        {
+          "name": "HTTPS_PROXY",
+          "description": "Proxy address, if your network needs one",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

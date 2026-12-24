@@ -2,12 +2,24 @@
   "name": "ai-web-crawler",
   "version": "0.1.0",
   "description": "Your own web crawler for AI tools: scrape, crawl, map and search websites over MCP. No API key, no credits.",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "web-crawler",
+    "web-scraper",
+    "markdown",
+    "claude",
+    "cursor",
+    "ai-agents"
+  ],
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Andy114918/ai-web-crawler.git"
   },
+  "homepage": "https://github.com/Andy114918/ai-web-crawler#readme",
   "bin": {
     "ai-web-crawler": "dist/crawler.mjs"
   },
@@ -20,7 +32,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "type-check": "tsc",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bundle": "node scripts/bundle.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.3.1",
