@@ -45,7 +45,7 @@ function describe(r: Recipe): string {
 	return [
 		`Records: ${r.count}${r.path.length ? ` (at ${r.path.join(".")})` : ""}`,
 		`Fields: ${r.fields.slice(0, 40).join(", ")}${r.fields.length > 40 ? ", …" : ""}`,
-		r.kind === "embedded" ? "From: data inside the page itself" : `From: ${r.method} ${cut(r.url.split("?")[0], 200)}`,
+		r.kind === "embedded" ? "From: data inside the page itself" : r.official ? `From: ${r.official}` : `From: ${r.method} ${cut(r.url.split("?")[0], 200)}`,
 		s.length && `Settings: ${s.slice(0, 20).map(([k, v]) => `${k}=${cut(v, 60)}`).join(", ")}`,
 		p && `Next pages: supported (${p.name})`,
 	].filter(Boolean).join("\n");

@@ -1,10 +1,10 @@
 /** The engine: fetch politely, extract, remember, and only redo what changed. */
 
 import robotsParser from "robots-parser";
-import { carriesSecret, embeddedJson, type Exchange, fieldsOf, findLists, flatten, isTracker, pager, parseJson, type Recipe, records, type Row, score, withSettings } from "./data";
+import { carriesSecret, embeddedJson, type Exchange, fieldsOf, findLists, flatten, isTracker, pager, parseJson, type Recipe, records, type Row, sameSource, score, withSettings } from "./data";
 import { readFeed } from "./feed";
 import { extract } from "./html";
-import { officialSource } from "./official";
+import { officialData, officialSource } from "./official";
 import type { CrawlOptions, CrawlState, Page, Store } from "./store";
 import { type Table, toCsv } from "./tables";
 import { assertPublicUrl, looksLikePage, normalizeUrl, pathMatches, sameSite } from "./url";
@@ -514,6 +514,18 @@ export class Crawler {
 		if (known.length && this.now() - known[0].savedAt < 30 * 24 * HOUR) return { page, remembered: true, found: known.map((recipe) => ({ recipe, sample: [], reusable: recipe.works })) };
 
 		const call = this.newCall();
+		const api = officialData(page);
+		if (api) {
+			const id = (await sha256(JSON.stringify([page, api.url]))).slice(0, 8);
+			const recipe: Recipe = { id, page, kind: "request", method: "GET", url: api.url, body: "", script: "", path: api.path, fields: [], count: 0, savedAt: this.now(), works: true, official: api.name };
+			// If this company isn't on the API, look behind the page as usual.
+			const rows = await this.readRecipe(call, recipe).catch(() => []);
+			if (rows.length) {
+				Object.assign(recipe, { fields: fieldsOf(rows).slice(0, 60), count: rows.length });
+				await this.store.saveRecipes(page, [recipe]);
+				return { page, remembered: false, found: [{ recipe, sample: rows.slice(0, 3), reusable: true }] };
+			}
+		}
 		// The same checks as for reading the page: address, robots.txt, redirects, refusals.
 		const raw = await this.get(call, page, { accept: "text/html,*/*;q=0.5" });
 		if (raw.status !== 200) throw new Error(explainStatus(raw.status));
@@ -553,7 +565,7 @@ export class Crawler {
 		const best: typeof candidates = [];
 		for (const c of candidates) {
 			// The same records often arrive twice: in the page and by request, or once per filter.
-			if (best.length < 5 && !best.some((b) => b.rows.length === c.rows.length && JSON.stringify(b.rows[0]) === JSON.stringify(c.rows[0]))) best.push(c);
+			if (best.length < 5 && !best.some((b) => sameSource(b.recipe, c.recipe) || b.rows.length === c.rows.length && JSON.stringify(b.rows[0]) === JSON.stringify(c.rows[0]))) best.push(c);
 		}
 		const found: FoundData[] = [];
 		for (const { recipe, rows, secret } of best) {
@@ -581,6 +593,13 @@ export class Crawler {
 			const raw = await this.get(call, r.url, { accept: "text/html" });
 			if (raw.status !== 200) throw new Error(explainStatus(raw.status));
 			json = embeddedJson(decode(raw.bytes, raw.headers.get("content-type") ?? "")).find((s) => s.script === r.script)?.json;
+		} else if (r.official) {
+			// A documented API for programs, so robots.txt, which is about pages, is not consulted.
+			assertPublicUrl(r.url);
+			await this.politely(call, r.url, this.ownDelay(r.url));
+			const raw = await this.request(call, r.url, { accept: "application/json" }, MAX_API_BYTES);
+			if (raw.status !== 200) throw new Error(explainStatus(raw.status));
+			json = parseJson(decode(raw.bytes, "application/json"));
 		} else if (r.method === "GET") {
 			const raw = await this.get(call, r.url, { accept: "application/json" });
 			if (raw.status !== 200) throw new Error(explainStatus(raw.status));

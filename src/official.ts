@@ -184,3 +184,22 @@ export function officialSource(href: string): ((get: ApiGet) => Promise<Official
 	}
 	return undefined;
 }
+
+/** Job boards with a documented public API: the address to ask, and where its records are. */
+export function officialData(href: string): { name: string; url: string; path: string[] } | undefined {
+	const { hostname, pathname, searchParams } = new URL(href);
+	const org = /^\/([\w.%-]+)/.exec(pathname)?.[1];
+	const eu = hostname.includes(".eu.") ? ".eu" : "";
+	switch (hostname.replace(".eu.", ".")) {
+		case "jobs.ashbyhq.com":
+			return org ? { name: "Ashby's job posting API", url: `https://api.ashbyhq.com/posting-api/job-board/${org}?includeCompensation=true`, path: ["jobs"] } : undefined;
+		case "boards.greenhouse.io":
+		case "job-boards.greenhouse.io": {
+			const board = org === "embed" ? searchParams.get("for") : org;
+			return board && /^[\w-]+$/.test(board) ? { name: "Greenhouse's job board API", url: `https://boards-api.greenhouse.io/v1/boards/${board}/jobs`, path: ["jobs"] } : undefined;
+		}
+		case "jobs.lever.co":
+			return org ? { name: "Lever's postings API", url: `https://api${eu}.lever.co/v0/postings/${org}?mode=json`, path: [] } : undefined;
+	}
+	return undefined;
+}

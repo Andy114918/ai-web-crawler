@@ -27,6 +27,8 @@ export interface Recipe {
 	savedAt: number;
 	/** Whether asking for it directly worked. */
 	works: boolean;
+	/** The site's documented public API, named here. */
+	official?: string;
 }
 
 type Json = null | string | number | boolean | Json[] | { [k: string]: Json };
@@ -190,6 +192,17 @@ export function withSettings<T extends Pick<Recipe, "url" | "body" | "kind">>(r:
 		x[keys.at(-1)!] = value;
 	}
 	return { ...r, url: url.href, body: body === undefined ? "" : JSON.stringify(body) };
+}
+
+/** Two requests for different pages of the same list. */
+export function sameSource(a: Pick<Recipe, "url" | "body" | "kind" | "method" | "path">, b: typeof a): boolean {
+	if (a.kind !== b.kind || a.method !== b.method || a.path.join() !== b.path.join()) return false;
+	const first = (r: typeof a) => {
+		const p = pager(r);
+		const { url, body } = p ? withSettings(r, { [p.name]: 0 }) : r;
+		return url + body;
+	};
+	return first(a) === first(b);
 }
 
 // ---- data inside the page --------------------------------------------------------------------

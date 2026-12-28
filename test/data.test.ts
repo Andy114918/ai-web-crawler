@@ -65,6 +65,18 @@ describe("find and get data", () => {
 		const file = await w.crawler.saveRows("jobs", got.rows, ["id", "title"], "csv");
 		expect(existsSync(file) && readFileSync(file, "utf8")).toContain("4,Engineer number 4");
 	});
+	it("lists pages of the same data once", async () => {
+		const r = await world({}, [x(api(0), { data: { jobs: jobs(0, 2) } }), x(api(2), { data: { jobs: jobs(2, 2) } })]).crawler.findData(`${S}/careers`);
+		expect(r.found.map((f) => f.recipe.url)).toEqual([api(0)]);
+	});
+	it("uses a job board's own API when it has one, without opening the page", async () => {
+		const w = fakeWeb({ "https://api.ashbyhq.com/posting-api/job-board/acme?includeCompensation=true": json({ jobs: jobs(0, 4) }), "https://boards-api.greenhouse.io/v1/boards/acme/jobs": json({ jobs: jobs(0, 1) }), "https://api.eu.lever.co/v0/postings/acme?mode=json": json(jobs(0, 2)) });
+		const count = async (u: string) => (await w.crawler.findData(u)).found.map((f) => [f.recipe.official, f.recipe.count]);
+		expect(await count("https://jobs.ashbyhq.com/acme")).toEqual([["Ashby's job posting API", 4]]);
+		expect(await count("https://job-boards.greenhouse.io/acme")).toEqual([["Greenhouse's job board API", 1]]);
+		expect(await count("https://jobs.eu.lever.co/acme/")).toEqual([["Lever's postings API", 2]]);
+		expect(w.log).toHaveLength(3);
+	});
 	it("shows but never repeats or saves a request that carries a key", async () => {
 		const w = world({}, [x(`${S}/private?token=abc`, jobs(0, 3)), x(`${S}/keyed`, jobs(5, 3), { headers: { "X-Api-Key": "k" } })]);
 		const r = await w.crawler.findData(`${S}/careers`);
