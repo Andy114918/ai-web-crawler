@@ -107,6 +107,7 @@ export function createServer(crawler: Crawler): McpServer {
 			include_paths: z.array(z.string().max(200)).max(20).default([]).describe('Only follow paths starting with these, e.g. ["/docs/", "/blog/*/2026"]'),
 			exclude_paths: z.array(z.string().max(200)).max(20).default([]),
 			include_subdomains: z.boolean().default(false),
+			use_sitemap: z.boolean().default(true).describe("When links run out before max_pages, also read pages from the site's sitemap"),
 			max_age_hours: maxAge,
 			preview_chars: z.number().int().min(0).max(10_000).default(300).describe("Text shown per page"),
 		}),
@@ -116,7 +117,7 @@ export function createServer(crawler: Crawler): McpServer {
 		const r = a.crawl_id
 			? await crawler.continueCrawl(a.crawl_id, a.more_pages)
 			: await crawler.startCrawl(a.url!, {
-				maxPages: a.max_pages, maxDepth: a.max_depth, include: a.include_paths, exclude: a.exclude_paths, includeSubdomains: a.include_subdomains, maxAgeHours: a.max_age_hours,
+				maxPages: a.max_pages, maxDepth: a.max_depth, include: a.include_paths, exclude: a.exclude_paths, includeSubdomains: a.include_subdomains, maxAgeHours: a.max_age_hours, sitemap: a.use_sitemap,
 			});
 		const out = [`Crawl ${r.id}: ${r.pages.length} pages read in this step, ${r.done} in total (limit ${r.maxPages}).`];
 		if (!r.finished) out.push(`More to read: call crawl with crawl_id: "${r.id}".`);

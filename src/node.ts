@@ -95,10 +95,15 @@ async function renderWith(browser: string, url: string): Promise<string> {
 
 // ---- pdf -------------------------------------------------------------------------------------
 
-async function pdf(bytes: Uint8Array): Promise<string> {
+async function pdf(bytes: Uint8Array): Promise<{ title: string; text: string }> {
 	const { extractText, getDocumentProxy } = await import("unpdf");
-	const { text } = await extractText(await getDocumentProxy(bytes), { mergePages: false });
-	return text.map((t, i) => `## Page ${i + 1}\n\n${t.trim()}`).filter((t) => !/^## Page \d+\n\n$/.test(t)).join("\n\n");
+	const doc = await getDocumentProxy(bytes);
+	const { text } = await extractText(doc, { mergePages: false });
+	const info = (await doc.getMetadata().catch(() => null))?.info as { Title?: unknown } | undefined;
+	// Many PDFs carry a leftover file name as their title; that is no better than the address.
+	const title = typeof info?.Title === "string" && info.Title.trim().length > 3 && !/^untitled|\.(docx?|pdf|tex|indd|dvi)$|^microsoft word/i.test(info.Title.trim()) ? info.Title.trim() : "";
+	const pages = text.map((t, i) => `## Page ${i + 1}\n\n${t.trim()}`).filter((t) => !/^## Page \d+\n\n$/.test(t)).join("\n\n");
+	return { title, text: pages };
 }
 
 export function nodePlatform(): Platform {

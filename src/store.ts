@@ -35,6 +35,7 @@ export interface CrawlState {
 	queue: [url: string, depth: number][];
 	seen: string[];
 	done: number;
+	sitemapRead?: boolean;
 }
 
 export interface CrawlOptions {
@@ -44,6 +45,8 @@ export interface CrawlOptions {
 	exclude: string[];
 	includeSubdomains: boolean;
 	maxAgeHours: number;
+	/** After the links run out, also read pages listed in the sitemap. */
+	sitemap?: boolean;
 }
 
 interface Row {

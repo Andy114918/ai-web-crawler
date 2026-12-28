@@ -75,7 +75,8 @@ class Markdown {
 		if (this.skip(n)) return "";
 		const name = n.name!;
 		if (/^h[1-6]$/.test(name)) {
-			const t = this.inline(n);
+			// Drop the little "link to this section" marks documentation sites add.
+			const t = this.inline(n).replace(/\s*\[(?:¶|#|§|🔗|permalink[^\]]*|link to this (?:heading|section))\]\([^)]*\)/gi, "").replace(/\s*¶$/, "").trim();
 			return t ? `\n\n${"#".repeat(Number(name[1]))} ${t}\n\n` : "";
 		}
 		switch (name) {
@@ -85,7 +86,8 @@ class Markdown {
 				return "\n\n---\n\n";
 			case "a": {
 				// Inside a link, a picture is just its label: nested ![..](..) is noise to a reader.
-				const t = squash(this.children(n).replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1 "));
+				// Whole cards are often one link: keep their parts apart, and headings can't live inside a link.
+				const t = squash(tidy(this.children(n).replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1 ")).replace(/^#{1,6} /gm, "").replace(/\n{2,}/g, " – "));
 				const href = safeUrl(n.attribs?.href, this.base);
 				if (!t) return "";
 				const pad = (n.children ?? []).length && /\s$/.test(text(n)) ? " " : "";
@@ -181,7 +183,7 @@ function find(n: Node, test: (n: Node) => boolean): Node | undefined {
 function tidy(md: string): string {
 	return md
 		.split(/(^```[\s\S]*?^```$)/m)
-		.map((part, i) => (i % 2 ? part : part.replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+(?=\S)(?![-\d>])/g, "\n").replace(/ {2,}(?=\S)(?![-\d])/g, " ").replace(/\n{3,}/g, "\n\n")))
+		.map((part, i) => (i % 2 ? part : part.replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+(?=\S)(?![-\d>])/g, "\n").replace(/ {2,}(?=\S)(?![-\d])/g, " ").replace(/\n{3,}/g, "\n\n").replace(/(\]\([^()\s]*\))(?=!?\[)/g, "$1 ")))
 		.join("")
 		.trim();
 }

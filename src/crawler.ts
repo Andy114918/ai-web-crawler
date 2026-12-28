@@ -2,15 +2,18 @@
 
 import robotsParser from "robots-parser";
 import { extract } from "./html";
+import { officialSource } from "./official";
 import type { CrawlOptions, CrawlState, Page, Store } from "./store";
 import { assertPublicUrl, looksLikePage, normalizeUrl, pathMatches, sameSite } from "./url";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 /** Sites see this name and can allow or block it in robots.txt. */
 export const BOT = "AIWebCrawler";
 export const USER_AGENT = `${BOT}/${VERSION} (+https://github.com/Andy114918/ai-web-crawler)`;
 
 const MAX_BYTES = 5_000_000;
+/** npm answers with every version of a package at once. */
+const MAX_API_BYTES = 40_000_000;
 const MAX_MARKDOWN = 400_000;
 const HOUR = 3_600_000;
 
@@ -19,7 +22,7 @@ export interface Platform {
 	fetch(url: string, init: { headers: Record<string, string>; signal: AbortSignal; redirect: "manual" }): Promise<Response>;
 	/** Load the page in a real browser and return its final HTML, when one is available. */
 	render?(url: string): Promise<string>;
-	pdf?(bytes: Uint8Array): Promise<string>;
+	pdf?(bytes: Uint8Array): Promise<{ title: string; text: string }>;
 	limits: {
 		/** Outgoing requests allowed in one tool call. */
 		requests: number;
@@ -91,14 +94,14 @@ export class Crawler {
 
 	// ---- network -------------------------------------------------------------------------------
 
-	private async request(call: Call, url: string, headers: Record<string, string>): Promise<Raw> {
+	private async request(call: Call, url: string, headers: Record<string, string>, maxBytes = MAX_BYTES): Promise<Raw> {
 		assertPublicUrl(url);
 		if (call.requests-- <= 0) throw new OutOfRequests("Reached the request limit for one call. Ask again to continue.");
 		const signal = AbortSignal.timeout(20_000);
 		let res: Response;
 		try {
 			res = await this.platform.fetch(url, { headers: { "user-agent": USER_AGENT, "accept-language": "en;q=0.9,*;q=0.5", ...headers }, signal, redirect: "manual" });
-			return { url, status: res.status, headers: res.headers, bytes: await readBody(res) };
+			return { url, status: res.status, headers: res.headers, bytes: await readBody(res, maxBytes) };
 		} catch (err) {
 			if (signal.aborted) throw new Error("The site took longer than 20 seconds to answer.");
 			const cause = (err as { cause?: unknown }).cause;
@@ -151,7 +154,15 @@ export class Crawler {
 			if (!rules.allowed(current)) throw new Error("This site's robots.txt asks crawlers not to read this page.");
 			await this.politely(call, current, rules.delay);
 			// "Has it changed?" headers only make sense for the page they came from.
-			const raw = await this.request(call, current, hop ? {} : headers);
+			let raw = await this.request(call, current, hop ? {} : headers);
+			// "Busy, come back shortly": wait as long as the site asks (within reason) and try once more.
+			if ([429, 502, 503, 504].includes(raw.status)) {
+				const asked = Number(raw.headers.get("retry-after"));
+				if (!(asked > 15)) {
+					await this.sleep((asked || 2) * 1000);
+					raw = await this.request(call, current, hop ? {} : headers);
+				}
+			}
 			if (!isRedirect(raw)) return { ...raw, url: normalizeUrl(current) };
 			current = new URL(raw.headers.get("location")!, current).href;
 		}
@@ -165,7 +176,17 @@ export class Crawler {
 		const usable = onlyMain && saved && (render !== "always" || saved.rendered) ? saved : undefined;
 		if (usable && now - usable.checkedAt < maxAgeHours * HOUR) return { page: usable, source: "saved copy" };
 
-		const headers: Record<string, string> = { accept: "text/html,application/xhtml+xml,text/markdown;q=0.9,text/plain;q=0.8,application/pdf;q=0.7,*/*;q=0.5" };
+		const official = onlyMain && render !== "always" ? officialSource(url) : undefined;
+		if (official) {
+			try {
+				return await this.loadOfficial(call, url, saved, official, now);
+			} catch (err) {
+				if (err instanceof OutOfRequests) throw err;
+				// Over the API's limit, or not covered by it: read the page itself, under the page's rules.
+			}
+		}
+
+		const headers: Record<string, string> = { accept: "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8,*/*;q=0.5" };
 		// A browser-built page can change without its HTML shell changing, so a 304 proves nothing there.
 		if (usable && !usable.rendered) {
 			if (usable.etag) headers["if-none-match"] = usable.etag;
@@ -182,17 +203,27 @@ export class Crawler {
 		if (!onlyMain) return { page, source: "new", note, finalUrl: raw.url };
 		// The page is stored under the address it was asked for, so the next request finds it.
 		page.url = url;
-		let source: Source = "new";
-		let before: Scraped["before"];
-		if (saved) {
-			const same = saved.hash === page.hash;
-			source = same ? "unchanged since last visit" : "changed since last visit";
-			page.changedAt = same ? saved.changedAt : now;
-			page.previous = same ? saved.previous : saved.markdown;
-			if (!same) before = { markdown: saved.markdown, checkedAt: saved.checkedAt };
-		}
+		const { source, before } = compare(page, saved, now);
 		if (!noindex) call.save.push(page);
 		return { page, source, note, before, finalUrl: raw.url };
+	}
+
+	/** These are documented APIs meant for programs, so robots.txt, which is about pages, is not consulted. */
+	private async loadOfficial(call: Call, url: string, saved: Page | undefined, read: NonNullable<ReturnType<typeof officialSource>>, now: number): Promise<Scraped> {
+		const got = await read(async (api, accept = "application/json") => {
+			await this.politely(call, api, 0);
+			const raw = await this.request(call, api, { accept }, MAX_API_BYTES);
+			if (raw.status !== 200) throw new Error(explainStatus(raw.status));
+			return new TextDecoder().decode(raw.bytes);
+		});
+		const markdown = got.markdown.slice(0, MAX_MARKDOWN);
+		const page: Page = {
+			url, title: got.title, description: got.description, markdown, links: got.links.slice(0, 1500), structured: [], hash: await sha256(`${got.title}\n${markdown}`),
+			etag: "", lastModified: "", rendered: false, nofollow: false, checkedAt: now, changedAt: null, previous: null,
+		};
+		const { source, before } = compare(page, saved, now);
+		call.save.push(page);
+		return { page, source, before, note: `Read through ${got.via}.` };
 	}
 
 	private async parse(raw: Raw, render: string, onlyMain: boolean, now: number): Promise<{ page: Page; note?: string; noindex: boolean }> {
@@ -208,7 +239,9 @@ export class Crawler {
 		if (isPdf) {
 			if (!this.platform.pdf) throw new Error("PDF reading is not available.");
 			page.title = decodeURIComponent(new URL(raw.url).pathname.split("/").pop() || raw.url);
-			page.markdown = await this.platform.pdf(raw.bytes);
+			const pdf = await this.platform.pdf(raw.bytes);
+			page.markdown = pdf.text;
+			if (pdf.title) page.title = pdf.title;
 			if (!page.markdown.trim()) note = "This PDF has no text in it; it is probably a scan.";
 		} else if (!type || /html|xml/.test(type)) {
 			let html = decode(raw.bytes, type);
@@ -274,18 +307,8 @@ export class Crawler {
 
 	// ---- map -----------------------------------------------------------------------------------
 
-	async map(input: string, opts: { search?: string; limit?: number; includeSubdomains?: boolean } = {}): Promise<{ urls: string[]; total: number; sitemaps: number; note?: string }> {
-		const { limit = 100, includeSubdomains = false } = opts;
-		const call = this.newCall();
-		const start = assertPublicUrl(normalizeUrl(input)).href;
-		const found = new Set<string>();
-		const add = (u: string) => {
-			if (found.size >= 20_000) return;
-			try {
-				const url = normalizeUrl(u, start);
-				if (/^https?:/.test(url) && sameSite(url, start, includeSubdomains) && looksLikePage(url)) found.add(url);
-			} catch {}
-		};
+	/** Reads the site's sitemaps, including nested and gzipped ones. Returns how many were usable. */
+	private async readSitemaps(call: Call, start: string, add: (url: string) => void): Promise<number> {
 		const rules = await this.rules(call, start);
 		const queue = rules.sitemaps.length ? [...rules.sitemaps] : [new URL("/sitemap.xml", start).href];
 		const seen = new Set<string>();
@@ -310,6 +333,23 @@ export class Crawler {
 				// A broken sitemap shouldn't stop the others.
 			}
 		}
+		return sitemaps;
+	}
+
+	async map(input: string, opts: { search?: string; limit?: number; includeSubdomains?: boolean } = {}): Promise<{ urls: string[]; total: number; sitemaps: number; note?: string }> {
+		const { limit = 100, includeSubdomains = false } = opts;
+		const call = this.newCall();
+		const start = assertPublicUrl(normalizeUrl(input)).href;
+		const found = new Set<string>();
+		const add = (u: string) => {
+			if (found.size >= 20_000) return;
+			try {
+				const url = normalizeUrl(u, start);
+				if (/^https?:/.test(url) && sameSite(url, start, includeSubdomains) && looksLikePage(url)) found.add(url);
+			} catch {}
+		};
+		const rules = await this.rules(call, start);
+		const sitemaps = await this.readSitemaps(call, start, add);
 		let note: string | undefined;
 		try {
 			const saved = (await this.store.getPages([start])).get(start);
@@ -336,7 +376,7 @@ export class Crawler {
 		const start = assertPublicUrl(normalizeUrl(input)).href;
 		const state: CrawlState = {
 			start, queue: [[start, 0]], seen: [start], done: 0,
-			options: { maxPages: 10, maxDepth: 3, include: [], exclude: [], includeSubdomains: false, maxAgeHours: 24, ...options },
+			options: { maxPages: 10, maxDepth: 3, include: [], exclude: [], includeSubdomains: false, maxAgeHours: 24, sitemap: true, ...options },
 		};
 		return this.runCrawl(crypto.randomUUID().slice(0, 8), state);
 	}
@@ -362,7 +402,22 @@ export class Crawler {
 		let attempts = 0;
 		let limited = false;
 
-		while (!limited && state.queue.length && attempts < pagesPerCall && state.done < options.maxPages && call.requests > 2) {
+		while (!limited && attempts < pagesPerCall && state.done < options.maxPages && call.requests > 2) {
+			if (!state.queue.length) {
+				// Links are used up: the sitemap may know pages nothing links to.
+				if (state.sitemapRead || !options.sitemap || !options.maxDepth) break;
+				if (call.requests < 20 && pages.length) break;
+				state.sitemapRead = true;
+				await this.readSitemaps(call, state.start, (found) => {
+					try {
+						const url = normalizeUrl(found);
+						if (seen.size >= 5000 || seen.has(url) || !wanted(url)) return;
+						seen.add(url);
+						state.queue.push([url, 1]);
+					} catch {}
+				}).catch(() => {});
+				continue;
+			}
 			const size = Math.min(concurrency, pagesPerCall - attempts, options.maxPages - state.done);
 			const batch = state.queue.splice(0, size);
 			attempts += batch.length;
@@ -398,7 +453,7 @@ export class Crawler {
 		state.seen = [...seen];
 		await this.store.saveCrawl(id, state, this.now());
 		const reachedMax = state.done >= options.maxPages;
-		return { id, pages, failed, done: state.done, maxPages: options.maxPages, waiting: state.queue.length, reachedMax, finished: reachedMax || !state.queue.length };
+		return { id, pages, failed, done: state.done, maxPages: options.maxPages, waiting: state.queue.length, reachedMax, finished: reachedMax || (!state.queue.length && (!!state.sitemapRead || !options.sitemap || !options.maxDepth)) };
 	}
 
 	// ---- changes -------------------------------------------------------------------------------
@@ -409,6 +464,15 @@ export class Crawler {
 		const now = await this.scrape(url, { maxAgeHours: 0, render: saved?.rendered ? "always" : "auto" });
 		return { first: !saved, comparedWith: saved?.checkedAt, page: now.page, source: now.source, ...(now.before ? diff(now.before.markdown, now.page.markdown) : { added: [], removed: [] }) };
 	}
+}
+
+/** Has the page changed since the saved copy? Also carries the history forward. */
+function compare(page: Page, saved: Page | undefined, now: number): { source: Source; before?: Scraped["before"] } {
+	if (!saved) return { source: "new" };
+	const same = saved.hash === page.hash;
+	page.changedAt = same ? saved.changedAt : now;
+	page.previous = same ? saved.previous : saved.markdown;
+	return same ? { source: "unchanged since last visit" } : { source: "changed since last visit", before: { markdown: saved.markdown, checkedAt: saved.checkedAt } };
 }
 
 /** Paragraph-level difference: which blocks appeared, which went away. */
@@ -447,7 +511,7 @@ function looksBlocked(title: string, markdown: string): boolean {
 	return markdown.length < 1500 && /^(just a moment|attention required|access denied|are you a robot|verify you are human|security check|client challenge|pardon our interruption)/i.test(title);
 }
 
-async function readBody(res: Response): Promise<Uint8Array> {
+async function readBody(res: Response, maxBytes = MAX_BYTES): Promise<Uint8Array> {
 	if (!res.body) return new Uint8Array();
 	const reader = res.body.getReader();
 	const chunks: Uint8Array[] = [];
@@ -456,9 +520,9 @@ async function readBody(res: Response): Promise<Uint8Array> {
 		const { done, value } = await reader.read();
 		if (done) break;
 		size += value.length;
-		if (size > MAX_BYTES) {
+		if (size > maxBytes) {
 			await reader.cancel();
-			throw new Error("the page is larger than 5 MB.");
+			throw new Error(`the page is larger than ${maxBytes / 1_000_000} MB.`);
 		}
 		chunks.push(value);
 	}

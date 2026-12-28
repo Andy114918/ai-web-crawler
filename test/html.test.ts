@@ -17,6 +17,13 @@ describe("HTML to Markdown", () => {
 	it("turns a linked picture into a plain link", () => {
 		expect(md('<p><a href="/ci"><img src="/b.svg" alt="Build passing"></a></p>')).toBe("[Build passing](https://ex.com/ci)");
 	});
+	it("keeps the parts of a linked card and neighbouring links apart", () => {
+		expect(md('<div><a href="/n"><span>LIVE</span><h2>Big news</h2><p>Details</p></a></div>')).toBe("[LIVE – Big news – Details](https://ex.com/n)");
+		expect(md('<p><a href="/a">A</a><a href="/b">B</a></p>')).toBe("[A](https://ex.com/a) [B](https://ex.com/b)");
+	});
+	it("drops section-link marks from headings", () => {
+		expect(md('<h2>Usage<a href="/docs/page/x#u">¶</a></h2><h3>Notes¶</h3>')).toBe("## Usage\n\n### Notes");
+	});
 	it("handles nested lists", () => {
 		expect(md("<ul><li>One<ul><li>Inner</li></ul></li><li>Two</li></ul><ol start=3><li>C</li><li>D</li></ol>")).toBe("- One\n  - Inner\n- Two\n\n3. C\n4. D");
 	});
