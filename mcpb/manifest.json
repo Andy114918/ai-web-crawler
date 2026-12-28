@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "ai-web-crawler",
   "display_name": "AI Web Crawler",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read, crawl and search websites from your own computer, and see what changed. No API key.",
   "author": {
     "name": "Anirudh Edupuganti",

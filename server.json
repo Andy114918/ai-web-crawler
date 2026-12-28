@@ -7,13 +7,13 @@
     "url": "https://github.com/Andy114918/ai-web-crawler",
     "source": "github"
   },
-  "version": "0.1.0",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Andy114918/ai-web-crawler/releases/download/v0.1.0/ai-web-crawler.mcpb",
-      "version": "0.1.0",
-      "fileSha256": "a5ee3968c9c9310e13f4bd1bb0a8981624e8e1a7d0e3966e6a5b47bf2fb72a84",
+      "identifier": "https://github.com/Andy114918/ai-web-crawler/releases/download/v0.2.0/ai-web-crawler.mcpb",
+      "version": "0.2.0",
+      "fileSha256": "d730453d84068629c4da2d14a108f2fbabdb76308a3820b1ed34ae2fbb12ddab",
       "transport": {
         "type": "stdio"
       },

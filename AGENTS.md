@@ -129,4 +129,4 @@ npm test
 ```
 
 - Code that touches the computer (network, browser, PDF, files) goes in `src/node.ts` and `src/cli.ts`. The rest takes it through the `Platform` interface, so tests can use a pretend web.
-- Keep the private-address checks, robots.txt rules the export folder limit, and the rule that requests carrying keys are never saved or repeated intact. They have tests.
+- Keep these safety rules intact (they have tests): private-address checks, robots.txt, the export folder limit, and never saving or repeating requests that carry keys.
