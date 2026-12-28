@@ -1,5 +1,7 @@
 /** Saved pages and their search index, in SQLite. */
 
+import type { Recipe } from "./data";
+
 export type Param = string | number | null;
 export interface Statement {
 	sql: string;
@@ -55,6 +57,7 @@ interface Row {
 }
 
 const SCHEMA = [
+	`CREATE TABLE IF NOT EXISTS recipes (id TEXT PRIMARY KEY, page TEXT NOT NULL, host TEXT NOT NULL, recipe TEXT NOT NULL, saved_at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS pages (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, host TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
 		markdown TEXT NOT NULL, links TEXT NOT NULL, structured TEXT NOT NULL, hash TEXT NOT NULL, etag TEXT NOT NULL, last_modified TEXT NOT NULL,
 		rendered INTEGER NOT NULL, nofollow INTEGER NOT NULL, checked_at INTEGER NOT NULL, changed_at INTEGER, previous TEXT)`,
@@ -67,7 +70,7 @@ const SCHEMA = [
 		INSERT INTO pages_fts(pages_fts, rowid, title, markdown) VALUES ('delete', old.id, old.title, old.markdown);
 		INSERT INTO pages_fts(rowid, title, markdown) VALUES (new.id, new.title, new.markdown); END`,
 	// Last, so its presence means the rest is there.
-	`CREATE TABLE IF NOT EXISTS schema_v1 (ok INTEGER)`,
+	`CREATE TABLE IF NOT EXISTS schema_v2 (ok INTEGER)`,
 ];
 
 const DAY = 86_400_000;
@@ -86,7 +89,7 @@ export class Store {
 
 	private init(): Promise<void> {
 		this.ready ??= (async () => {
-			const found = await this.db.all("SELECT name FROM sqlite_master WHERE name = 'schema_v1'");
+			const found = await this.db.all("SELECT name FROM sqlite_master WHERE name = 'schema_v2'");
 			if (!found.length) await this.db.batch(SCHEMA.map((sql) => ({ sql })));
 		})().catch((err) => {
 			this.ready = undefined;
@@ -157,6 +160,29 @@ export class Store {
 	async saveRobots(origin: string, status: number, body: string, now: number): Promise<void> {
 		await this.init();
 		await this.db.batch([{ sql: "INSERT OR REPLACE INTO robots (origin, status, body, checked_at) VALUES (?,?,?,?)", params: [origin, status, body, now] }]);
+	}
+
+	async getRecipe(id: string): Promise<Recipe | undefined> {
+		await this.init();
+		const row = (await this.db.all<{ recipe: string }>("SELECT recipe FROM recipes WHERE id = ?", [id]))[0];
+		return row && JSON.parse(row.recipe);
+	}
+
+	/** Remembered data sources, for one page or one site or all of them. */
+	async recipes(by: { page?: string; site?: string } = {}): Promise<Recipe[]> {
+		await this.init();
+		const where = by.page ? "WHERE page = ?" : by.site ? "WHERE host = ? OR host LIKE ? ESCAPE '\\'" : "";
+		const params = by.page ? [by.page] : by.site ? siteParams(by.site) : [];
+		return (await this.db.all<{ recipe: string }>(`SELECT recipe FROM recipes ${where} ORDER BY saved_at DESC, rowid LIMIT 100`, params)).map((r) => JSON.parse(r.recipe));
+	}
+
+	/** Replaces what was known about the page. */
+	async saveRecipes(page: string, recipes: Recipe[]): Promise<void> {
+		await this.init();
+		await this.db.batch([
+			{ sql: "DELETE FROM recipes WHERE page = ?", params: [page] },
+			...recipes.map((r) => ({ sql: "INSERT OR REPLACE INTO recipes (id, page, host, recipe, saved_at) VALUES (?,?,?,?,?)", params: [r.id, page, new URL(page).hostname, JSON.stringify(r), r.savedAt] })),
+		]);
 	}
 
 	async getCrawl(id: string): Promise<CrawlState | undefined> {

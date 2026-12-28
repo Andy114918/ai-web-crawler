@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Agent, type Dispatcher, EnvHttpProxyAgent, fetch as undiciFetch } from "undici";
 import { type Platform, type SiteRules, USER_AGENT } from "./crawler";
+import { type Capture, capture } from "./browser";
 import type { Db, Param, Statement } from "./store";
 import { isPrivateIp } from "./url";
 
@@ -70,24 +71,38 @@ export function findBrowser(): string | undefined {
 	return candidates.find((c) => existsSync(c));
 }
 
+const newProfile = () => mkdtemp(join(tmpdir(), "ai-web-crawler-"));
+const removeProfile = (dir: string) => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+
 /** Uses the Chrome or Edge already installed, in a throwaway profile: none of your logins are visible to it. */
-async function withBrowser<T>(browser: string, url: string, extra: string[], done: (stdout: string, profile: string, err: Error | null) => Promise<T>): Promise<T> {
-	const profile = await mkdtemp(join(tmpdir(), "ai-web-crawler-"));
+function browserArgs(profile: string): string[] {
 	const local = ["localhost", "*.localhost", "*.local", "*.internal", "*.lan", "127.*", "10.*", "192.168.*", "169.254.*", ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.*`), "[::1]"];
-	const args = [
+	return [
 		"--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio", "--disable-dev-shm-usage",
 		`--user-data-dir=${profile}`, `--user-agent=${USER_AGENT}`, `--host-resolver-rules=${local.map((h) => `MAP ${h} ~NOTFOUND`).join(",")}`,
-		"--virtual-time-budget=8000", "--timeout=20000",
 		...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
-		...extra.map((x) => x.replace("{profile}", profile)), url,
 	];
+}
+
+async function withBrowser<T>(browser: string, url: string, extra: string[], done: (stdout: string, profile: string, err: Error | null) => Promise<T>): Promise<T> {
+	const profile = await newProfile();
+	const args = [...browserArgs(profile), "--virtual-time-budget=8000", "--timeout=20000", ...extra.map((x) => x.replace("{profile}", profile)), url];
 	try {
 		const [stdout, err] = await new Promise<[string, (Error & { killed?: boolean }) | null]>((resolve) => {
 			execFile(browser, args, { timeout: 40_000, maxBuffer: 20_000_000, windowsHide: true }, (e, out) => resolve([out, e]));
 		});
 		return await done(stdout, profile, err?.killed ? new Error("the browser took too long.") : err);
 	} finally {
-		await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+		await removeProfile(profile);
+	}
+}
+
+async function captureWith(browser: string, url: string): Promise<Capture> {
+	const profile = await newProfile();
+	try {
+		return await capture(browser, browserArgs(profile), url);
+	} finally {
+		await removeProfile(profile);
 	}
 }
 
@@ -146,6 +161,7 @@ export function nodePlatform(options: { exports?: string; siteRules?: SiteRules 
 	return {
 		fetch: (url, init) => undiciFetch(url, { ...init, dispatcher: agent }) as unknown as Promise<Response>,
 		render: browser ? (url) => renderWith(browser, url) : undefined,
+		capture: browser ? (url) => captureWith(browser, url) : undefined,
 		screenshot: browser ? (url, size) => screenshotWith(browser, url, size) : undefined,
 		saveFiles: options.exports ? (folder, files) => saveFiles(options.exports!, folder, files) : undefined,
 		siteRules: options.siteRules,

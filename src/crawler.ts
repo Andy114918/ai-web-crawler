@@ -1,6 +1,7 @@
 /** The engine: fetch politely, extract, remember, and only redo what changed. */
 
 import robotsParser from "robots-parser";
+import { carriesSecret, embeddedJson, type Exchange, fieldsOf, findLists, flatten, isTracker, pager, parseJson, type Recipe, records, type Row, score, withSettings } from "./data";
 import { readFeed } from "./feed";
 import { extract } from "./html";
 import { officialSource } from "./official";
@@ -21,10 +22,12 @@ const HOUR = 3_600_000;
 
 export interface Platform {
 	/** One request, redirects NOT followed. Must refuse private addresses. */
-	fetch(url: string, init: { headers: Record<string, string>; signal: AbortSignal; redirect: "manual" }): Promise<Response>;
+	fetch(url: string, init: { headers: Record<string, string>; signal: AbortSignal; redirect: "manual"; method?: string; body?: string }): Promise<Response>;
 	/** Load the page in a real browser and return its final HTML, when one is available. */
 	render?(url: string): Promise<string>;
 	pdf?(bytes: Uint8Array): Promise<{ title: string; text: string }>;
+	/** Load the page in a real browser and report the JSON it asked for. */
+	capture?(url: string): Promise<{ url: string; html: string; exchanges: Exchange[] }>;
 	/** A picture of the page as a visitor sees it. */
 	screenshot?(url: string, size: { width: number; height: number }): Promise<{ data: Uint8Array; mimeType: string }>;
 	/** Writes files into the user's export folder and returns where they went. */
@@ -93,6 +96,16 @@ interface Rules {
 }
 
 export class OutOfRequests extends Error {}
+/** The site answered, but the records are not where they used to be. */
+class Changed extends Error {}
+
+export interface FoundData {
+	recipe: Recipe;
+	sample: Row[];
+	reusable: boolean;
+	/** Why it can't be fetched directly. */
+	why?: string;
+}
 
 export class Crawler {
 	constructor(readonly store: Store, private platform: Platform) {}
@@ -111,14 +124,14 @@ export class Crawler {
 
 	// ---- network -------------------------------------------------------------------------------
 
-	private async request(call: Call, url: string, headers: Record<string, string>, maxBytes = MAX_BYTES): Promise<Raw> {
+	private async request(call: Call, url: string, headers: Record<string, string>, maxBytes = MAX_BYTES, post?: string): Promise<Raw> {
 		assertPublicUrl(url);
 		this.checkSiteRules(url);
 		if (call.requests-- <= 0) throw new OutOfRequests("Reached the request limit for one call. Ask again to continue.");
 		const signal = AbortSignal.timeout(20_000);
 		let res: Response;
 		try {
-			res = await this.platform.fetch(url, { headers: { "user-agent": USER_AGENT, "accept-language": "en;q=0.9,*;q=0.5", ...headers }, signal, redirect: "manual" });
+			res = await this.platform.fetch(url, { headers: { "user-agent": USER_AGENT, "accept-language": "en;q=0.9,*;q=0.5", ...headers }, signal, redirect: "manual", ...(post === undefined ? {} : { method: "POST", body: post }) });
 			return { url, status: res.status, headers: res.headers, bytes: await readBody(res, maxBytes) };
 		} catch (err) {
 			if (signal.aborted) throw new Error("The site took longer than 20 seconds to answer.");
@@ -490,6 +503,149 @@ export class Crawler {
 		await this.store.saveCrawl(id, state, this.now());
 		const reachedMax = state.done >= options.maxPages;
 		return { id, pages, failed, done: state.done, maxPages: options.maxPages, waiting: state.queue.length, reachedMax, finished: reachedMax || (!state.queue.length && (!!state.sitemapRead || !options.sitemap || !options.maxDepth)) };
+	}
+
+	// ---- data behind pages ---------------------------------------------------------------------
+
+	/** Finds the lists of records a page is made from, and remembers how to get them again. */
+	async findData(input: string, refresh = false): Promise<{ page: string; remembered: boolean; found: FoundData[]; note?: string }> {
+		const page = assertPublicUrl(normalizeUrl(input)).href;
+		const known = refresh ? [] : await this.store.recipes({ page });
+		if (known.length && this.now() - known[0].savedAt < 30 * 24 * HOUR) return { page, remembered: true, found: known.map((recipe) => ({ recipe, sample: [], reusable: recipe.works })) };
+
+		const call = this.newCall();
+		// The same checks as for reading the page: address, robots.txt, redirects, refusals.
+		const raw = await this.get(call, page, { accept: "text/html,*/*;q=0.5" });
+		if (raw.status !== 200) throw new Error(explainStatus(raw.status));
+		const own = decode(raw.bytes, raw.headers.get("content-type") ?? "");
+		let html = own;
+		let exchanges: Exchange[] = [];
+		let note: string | undefined;
+		if (/json/i.test(raw.headers.get("content-type") ?? "")) exchanges = [{ url: raw.url, method: "GET", headers: {}, body: "", response: own }];
+		else if (this.platform.capture) {
+			const seen = await this.platform.capture(raw.url);
+			if (!sameSite(seen.url, raw.url, true)) throw new Error(`The page sent the browser to another site (${new URL(seen.url).hostname}).`);
+			html = seen.html;
+			exchanges = seen.exchanges;
+		} else note = "No browser is available, so only data inside the page itself was checked. Install Chrome or Edge to find more.";
+		const got = extract(html, raw.url, false);
+		if (looksBlocked(got.title, got.markdown)) throw new Error("The site answered with a bot check instead of the page. This crawler does not try to get past those.");
+		const text = got.markdown.toLowerCase();
+
+		const candidates: { recipe: Recipe; rows: Row[]; value: number; secret: boolean }[] = [];
+		const add = async (json: Parameters<typeof findLists>[0], base: Pick<Recipe, "kind" | "method" | "url" | "body" | "script">, secret: boolean) => {
+			for (const { path, items } of findLists(json)) {
+				const rows = items.map(flatten);
+				const fields = fieldsOf(rows);
+				if (fields.length < 2) continue;
+				const id = (await sha256(JSON.stringify([page, base.method, base.url, base.body, base.script, path]))).slice(0, 8);
+				candidates.push({ recipe: { ...base, id, page, path, fields: fields.slice(0, 60), count: rows.length, savedAt: this.now(), works: false }, rows, value: score(rows, fields, path, text), secret });
+			}
+		};
+		for (const x of exchanges) {
+			if ((x.method !== "GET" && x.method !== "POST") || !/^https?:/.test(x.url) || isTracker(x.url)) continue;
+			const json = parseJson(x.response);
+			if (json !== undefined) await add(json, { kind: "request", method: x.method, url: x.url, body: x.body, script: "" }, carriesSecret(x));
+		}
+		for (const { script, json } of embeddedJson(own)) await add(json, { kind: "embedded", method: "GET", url: page, body: "", script }, false);
+
+		candidates.sort((a, b) => b.value - a.value);
+		const best: typeof candidates = [];
+		for (const c of candidates) {
+			// The same records often arrive twice: in the page and by request, or once per filter.
+			if (best.length < 5 && !best.some((b) => b.rows.length === c.rows.length && JSON.stringify(b.rows[0]) === JSON.stringify(c.rows[0]))) best.push(c);
+		}
+		const found: FoundData[] = [];
+		for (const { recipe, rows, secret } of best) {
+			let why: string | undefined;
+			if (secret) why = "the page uses a key or session to get it";
+			else {
+				try {
+					recipe.works = !!(await this.readRecipe(call, recipe)).length;
+					if (!recipe.works) why = "asking for it directly returned nothing";
+				} catch (err) {
+					if (err instanceof OutOfRequests) throw err;
+					why = err instanceof Error ? err.message.replace(/\.$/, "") : String(err);
+				}
+			}
+			found.push({ recipe, sample: rows.slice(0, 3), reusable: recipe.works, why });
+		}
+		const keep = found.filter((f) => f.reusable).map((f) => f.recipe);
+		await this.store.saveRecipes(page, keep);
+		return { page, remembered: false, found, note };
+	}
+
+	private async readRecipe(call: Call, r: Recipe): Promise<Row[]> {
+		let json: ReturnType<typeof parseJson>;
+		if (r.kind === "embedded") {
+			const raw = await this.get(call, r.url, { accept: "text/html" });
+			if (raw.status !== 200) throw new Error(explainStatus(raw.status));
+			json = embeddedJson(decode(raw.bytes, raw.headers.get("content-type") ?? "")).find((s) => s.script === r.script)?.json;
+		} else if (r.method === "GET") {
+			const raw = await this.get(call, r.url, { accept: "application/json" });
+			if (raw.status !== 200) throw new Error(explainStatus(raw.status));
+			json = parseJson(decode(raw.bytes, raw.headers.get("content-type") ?? ""));
+		} else {
+			// The page itself sends this request just by being opened, so it only reads. Redirects are not followed.
+			const rules = await this.rules(call, r.url);
+			if (!rules.allowed(r.url)) throw new Error("This site's robots.txt asks crawlers not to read this address.");
+			await this.politely(call, r.url, Math.max(rules.delay, this.ownDelay(r.url)));
+			const raw = await this.request(call, r.url, { accept: "application/json", "content-type": "application/json" }, MAX_BYTES, r.body);
+			if (raw.status !== 200) throw new Error(explainStatus(raw.status));
+			json = parseJson(decode(raw.bytes, raw.headers.get("content-type") ?? ""));
+		}
+		const list = json === undefined ? undefined : records(json, r.path);
+		if (!list) throw new Changed("The data is no longer where it was.");
+		return list.map(flatten);
+	}
+
+	/** Gets a remembered source's records, following its pages. When the site has changed, looks for the data again once. */
+	async getData(id: string, opts: { set?: Record<string, string | number | boolean>; pages?: number } = {}): Promise<{ recipe: Recipe; rows: Row[]; pagesRead: number; more: boolean; repaired: boolean }> {
+		const saved = await this.store.getRecipe(id);
+		if (!saved) throw new Error(`No data source with id ${id}. Use find_data on the page first.`);
+		const call = this.newCall();
+		let recipe = saved;
+		let repaired = false;
+		let rows: Row[];
+		const { set = {}, pages = 1 } = opts;
+		if (recipe.kind === "embedded" && Object.keys(set).length) throw new Error("This data comes inside the page, so it has no settings to change.");
+		let current = withSettings(recipe, set);
+		try {
+			rows = await this.readRecipe(call, current);
+		} catch (err) {
+			// A refusal is an answer. Only data that moved is worth looking for again.
+			if (!(err instanceof Changed) && !/does not exist|error 400/.test(String(err))) throw err;
+			const again = (await this.findData(recipe.page, true)).found.filter((f) => f.reusable).map((f) => f.recipe);
+			const overlap = (r: Recipe) => r.fields.filter((f) => saved.fields.includes(f)).length / Math.max(saved.fields.length, 1);
+			const match = again.sort((a, b) => overlap(b) - overlap(a))[0];
+			if (!match || overlap(match) < 0.5) throw new Error(`The site changed and this data could not be found again on ${saved.page}. Read the page with scrape instead.`);
+			recipe = match;
+			repaired = true;
+			current = withSettings(recipe, set);
+			rows = await this.readRecipe(call, current);
+		}
+		const next = pager(current);
+		const seen = new Set(rows.map((r) => JSON.stringify(r)));
+		let pagesRead = 1;
+		let last = rows.length;
+		let value = next?.value ?? 0;
+		while (next && last && pagesRead < pages) {
+			value += next.byRows ? last : 1;
+			const got = await this.readRecipe(call, withSettings(current, { [next.name]: value }));
+			pagesRead++;
+			const fresh = got.filter((r) => !seen.has(JSON.stringify(r)));
+			for (const r of fresh) seen.add(JSON.stringify(r));
+			rows.push(...fresh);
+			// Repeats mean the site ignores the page setting, or has run out.
+			last = fresh.length ? got.length : 0;
+		}
+		return { recipe, rows, pagesRead, more: !!next && last > 0, repaired };
+	}
+
+	async saveRows(name: string, rows: Row[], fields: string[], format: "csv" | "json"): Promise<string> {
+		if (!this.platform.saveFiles) throw new Error("Saving files is not available.");
+		const text = format === "csv" ? `\uFEFF${toCsv([fields, ...rows.map((r) => fields.map((f) => (typeof r[f] === "number" ? (r[f] as number) : String(r[f] ?? "").slice(0, 32_000))))])}` : JSON.stringify(rows.map((r) => Object.fromEntries(fields.filter((f) => f in r).map((f) => [f, r[f]]))), null, 2);
+		return this.platform.saveFiles("data", [{ name: `${name}.${format}`, text }]);
 	}
 
 	// ---- screenshots and exports -------------------------------------------------------------
