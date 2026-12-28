@@ -126,12 +126,49 @@ async function github(owner: string, repo: string, get: ApiGet): Promise<Officia
 	};
 }
 
+// ---- Hacker News -----------------------------------------------------------------------------
+
+interface HnItem { id: number; type: string; author: string | null; title?: string | null; url?: string | null; text?: string | null; points?: number | null; created_at_i: number; children: HnItem[] }
+
+async function hackerNews(id: string, get: ApiGet): Promise<OfficialPage> {
+	const item = JSON.parse(await get(`https://hn.algolia.com/api/v1/items/${id}`)) as HnItem;
+	const links = new Set<string>(item.url ? [item.url] : []);
+	const body = (x: HnItem) => {
+		const r = extract(`<main>${x.text ?? ""}</main>`, "https://news.ycombinator.com/");
+		r.links.forEach((l) => links.add(l));
+		return r.markdown;
+	};
+	const out: string[] = [];
+	let shown = 0;
+	const walk = (x: HnItem, depth: number) => {
+		if (x.text && shown < 400) {
+			shown++;
+			const indent = "> ".repeat(Math.min(depth, 6));
+			out.push(`**${x.author ?? "deleted"}** · ${day(x.created_at_i)}\n\n${body(x)}`.split("\n").map((l) => (indent + l).trimEnd()).join("\n"));
+		}
+		for (const c of x.children) walk(c, depth + 1);
+	};
+	item.children.forEach((c) => walk(c, 0));
+	const title = item.title ?? `Comment by ${item.author ?? "deleted"}`;
+	return {
+		via: "the Hacker News API",
+		title,
+		description: "",
+		markdown: [`# ${title}`, [item.points != null && `${item.points} points`, item.author, day(item.created_at_i), item.url].filter(Boolean).join(" · "), body(item), "## Comments", ...(out.length ? out : ["(none)"])].filter(Boolean).join("\n\n"),
+		links: [...links],
+	};
+}
+
 /** Top-level GitHub paths that are not a user or organization. */
 const GITHUB_PAGES = new Set(["about", "apps", "collections", "customer-stories", "enterprise", "events", "explore", "features", "login", "marketplace", "orgs", "pricing", "search", "security", "settings", "signup", "site", "solutions", "sponsors", "topics", "trending", "users"]);
 
 /** How to read this address through its site's own API, or undefined when there isn't one. */
 export function officialSource(href: string): ((get: ApiGet) => Promise<OfficialPage>) | undefined {
-	const { hostname, pathname } = new URL(href);
+	const { hostname, pathname, searchParams } = new URL(href);
+	if (hostname === "news.ycombinator.com") {
+		const id = pathname === "/item" ? /^\d+$/.exec(searchParams.get("id") ?? "")?.[0] : undefined;
+		return id ? (get) => hackerNews(id, get) : undefined;
+	}
 	const site = stackSite(hostname);
 	if (site) {
 		const id = /^\/(?:questions|q)\/(\d+)/.exec(pathname)?.[1];

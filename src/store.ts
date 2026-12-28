@@ -72,6 +72,14 @@ const SCHEMA = [
 
 const DAY = 86_400_000;
 
+const siteParams = (site: string) => [site, `%.${site.replace(/[\\%_]/g, "\\$&")}`];
+
+const toPage = (r: Row): Page => ({
+	url: r.url, title: r.title, description: r.description, markdown: r.markdown, links: JSON.parse(r.links), structured: JSON.parse(r.structured),
+	hash: r.hash, etag: r.etag, lastModified: r.last_modified, rendered: !!r.rendered, nofollow: !!r.nofollow,
+	checkedAt: r.checked_at, changedAt: r.changed_at, previous: r.previous,
+});
+
 export class Store {
 	private ready?: Promise<void>;
 	constructor(private db: Db) {}
@@ -93,14 +101,16 @@ export class Store {
 		for (let i = 0; i < urls.length; i += 50) {
 			const part = urls.slice(i, i + 50);
 			const rows = await this.db.all<Row>(`SELECT * FROM pages WHERE url IN (${part.map(() => "?").join(",")})`, part);
-			for (const r of rows)
-				out.set(r.url, {
-					url: r.url, title: r.title, description: r.description, markdown: r.markdown, links: JSON.parse(r.links), structured: JSON.parse(r.structured),
-					hash: r.hash, etag: r.etag, lastModified: r.last_modified, rendered: !!r.rendered, nofollow: !!r.nofollow,
-					checkedAt: r.checked_at, changedAt: r.changed_at, previous: r.previous,
-				});
+			for (const r of rows) out.set(r.url, toPage(r));
 		}
 		return out;
+	}
+
+	/** Saved pages, newest first. */
+	async list(site: string | undefined, limit: number): Promise<Page[]> {
+		await this.init();
+		const where = site ? "WHERE host = ? OR host LIKE ? ESCAPE '\\'" : "";
+		return (await this.db.all<Row>(`SELECT * FROM pages ${where} ORDER BY checked_at DESC, id LIMIT ?`, [...(site ? siteParams(site) : []), limit])).map(toPage);
 	}
 
 	async savePages(pages: Page[]): Promise<void> {
@@ -132,7 +142,7 @@ export class Store {
 				`SELECT p.url, p.title, snippet(pages_fts, 1, '**', '**', ' … ', 40) AS snippet, p.checked_at AS checkedAt
 				 FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid
 				 WHERE pages_fts MATCH ? ${site ? "AND (p.host = ? OR p.host LIKE ? ESCAPE '\\')" : ""} ORDER BY bm25(pages_fts, 5.0, 1.0) LIMIT ?`,
-				[match, ...(site ? [site, `%.${site.replace(/[\\%_]/g, "\\$&")}`] : []), limit],
+				[match, ...(site ? siteParams(site) : []), limit],
 			);
 		const quoted = words.map((w) => `"${w}"`);
 		const all = await run(quoted.join(" "));

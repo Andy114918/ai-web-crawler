@@ -7,7 +7,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { describe, expect, it } from "vitest";
 import { findBrowser, nodePlatform } from "../src/node";
 
-const TOOLS = ["batch_scrape", "check_changes", "crawl", "map", "scrape", "search_saved"];
+const TOOLS = ["batch_scrape", "check_changes", "crawl", "export_saved", "extract_tables", "map", "scrape", "screenshot", "search_saved"];
 const text = (r: any) => r.content[0].text as string;
 
 async function exercise(client: Client) {

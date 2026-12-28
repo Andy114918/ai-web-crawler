@@ -48,6 +48,18 @@
     {
       "name": "check_changes",
       "description": "Show what changed since the last visit"
+    },
+    {
+      "name": "extract_tables",
+      "description": "Pull a page's tables into rows or CSV"
+    },
+    {
+      "name": "screenshot",
+      "description": "Take a picture of a page"
+    },
+    {
+      "name": "export_saved",
+      "description": "Save pages already read as CSV, JSON or Markdown files"
     }
   ],
   "keywords": [

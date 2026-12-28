@@ -1,9 +1,11 @@
 /** The engine: fetch politely, extract, remember, and only redo what changed. */
 
 import robotsParser from "robots-parser";
+import { readFeed } from "./feed";
 import { extract } from "./html";
 import { officialSource } from "./official";
 import type { CrawlOptions, CrawlState, Page, Store } from "./store";
+import { type Table, toCsv } from "./tables";
 import { assertPublicUrl, looksLikePage, normalizeUrl, pathMatches, sameSite } from "./url";
 
 export const VERSION = "0.2.0";
@@ -23,6 +25,12 @@ export interface Platform {
 	/** Load the page in a real browser and return its final HTML, when one is available. */
 	render?(url: string): Promise<string>;
 	pdf?(bytes: Uint8Array): Promise<{ title: string; text: string }>;
+	/** A picture of the page as a visitor sees it. */
+	screenshot?(url: string, size: { width: number; height: number }): Promise<{ data: Uint8Array; mimeType: string }>;
+	/** Writes files into the user's export folder and returns where they went. */
+	saveFiles?(folder: string, files: { name: string; text: string }[]): Promise<string>;
+	/** The user's own limits, on top of robots.txt. */
+	siteRules?: SiteRules;
 	limits: {
 		/** Outgoing requests allowed in one tool call. */
 		requests: number;
@@ -32,6 +40,15 @@ export interface Platform {
 	};
 	now?(): number;
 	sleep?(ms: number): Promise<void>;
+}
+
+export interface SiteRules {
+	/** Sites never to read. */
+	never?: string[];
+	/** When given, the only sites to read. */
+	only?: string[];
+	/** Seconds to wait between requests to a site. */
+	delaySeconds?: Record<string, number>;
 }
 
 export interface ScrapeOptions {
@@ -96,6 +113,7 @@ export class Crawler {
 
 	private async request(call: Call, url: string, headers: Record<string, string>, maxBytes = MAX_BYTES): Promise<Raw> {
 		assertPublicUrl(url);
+		this.checkSiteRules(url);
 		if (call.requests-- <= 0) throw new OutOfRequests("Reached the request limit for one call. Ask again to continue.");
 		const signal = AbortSignal.timeout(20_000);
 		let res: Response;
@@ -107,6 +125,13 @@ export class Crawler {
 			const cause = (err as { cause?: unknown }).cause;
 			throw new Error(`Could not read the page: ${cause instanceof Error ? cause.message : err instanceof Error ? err.message : String(err)}`);
 		}
+	}
+
+	private checkSiteRules(url: string) {
+		const { never = [], only = [] } = this.platform.siteRules ?? {};
+		const host = new URL(url).hostname;
+		if (never.some((s) => onSite(host, s))) throw new Error(`${host} is on your "never" list (rules.json).`);
+		if (only.length && !only.some((s) => onSite(host, s))) throw new Error(`${host} is not on your "only" list (rules.json).`);
 	}
 
 	private rules(call: Call, url: string): Promise<Rules> {
@@ -136,6 +161,11 @@ export class Crawler {
 		};
 	}
 
+	private ownDelay(url: string): number {
+		const host = new URL(url).hostname;
+		return Math.max(0, ...Object.entries(this.platform.siteRules?.delaySeconds ?? {}).filter(([s]) => onSite(host, s)).map(([, sec]) => sec * 1000));
+	}
+
 	/** Spaces out requests to the same host. */
 	private async politely(call: Call, url: string, delay: number) {
 		const host = new URL(url).host;
@@ -152,7 +182,7 @@ export class Crawler {
 			assertPublicUrl(current);
 			const rules = await this.rules(call, current);
 			if (!rules.allowed(current)) throw new Error("This site's robots.txt asks crawlers not to read this page.");
-			await this.politely(call, current, rules.delay);
+			await this.politely(call, current, Math.max(rules.delay, this.ownDelay(current)));
 			// "Has it changed?" headers only make sense for the page they came from.
 			let raw = await this.request(call, current, hop ? {} : headers);
 			// "Busy, come back shortly": wait as long as the site asks (within reason) and try once more.
@@ -245,6 +275,12 @@ export class Crawler {
 			if (!page.markdown.trim()) note = "This PDF has no text in it; it is probably a scan.";
 		} else if (!type || /html|xml/.test(type)) {
 			let html = decode(raw.bytes, type);
+			const feed = /html/.test(type) ? undefined : readFeed(html, raw.url);
+			if (feed) {
+				Object.assign(page, { title: feed.title, markdown: feed.markdown, links: feed.links });
+				page.hash = await sha256(page.title + "\n" + page.markdown);
+				return { page, noindex };
+			}
 			let got = extract(html, raw.url, onlyMain);
 			if (render === "always" && !this.platform.render) throw new Error("No browser is available to render this page. See \"Pages built with JavaScript\" in the README.");
 			if (render === "always" || (render === "auto" && got.needsBrowser && this.platform.render)) {
@@ -456,6 +492,41 @@ export class Crawler {
 		return { id, pages, failed, done: state.done, maxPages: options.maxPages, waiting: state.queue.length, reachedMax, finished: reachedMax || (!state.queue.length && (!!state.sitemapRead || !options.sitemap || !options.maxDepth)) };
 	}
 
+	// ---- screenshots and exports -------------------------------------------------------------
+
+	async screenshot(input: string, size: { width: number; height: number }) {
+		if (!this.platform.screenshot) throw new Error("No browser is available. Install Chrome or Edge to take screenshots.");
+		const url = assertPublicUrl(normalizeUrl(input)).href;
+		// Fetching first applies the address checks, robots.txt and the site's own refusals to the final page.
+		const raw = await this.get(this.newCall(), url, { accept: "text/html,*/*;q=0.5" });
+		if (raw.status !== 200) throw new Error(explainStatus(raw.status));
+		return { url: raw.url, ...(await this.platform.screenshot(raw.url, size)) };
+	}
+
+	async exportSaved(opts: { site?: string; path?: string; format: "csv" | "json" | "markdown"; limit: number }) {
+		if (!this.platform.saveFiles) throw new Error("Saving files is not available.");
+		const pages = (await this.store.list(opts.site, opts.limit)).filter((p) => !opts.path || pathMatches(p.url, [opts.path]));
+		if (!pages.length) throw new Error("No saved pages match. Read or crawl some first.");
+		const checked = (p: Page) => new Date(p.checkedAt).toISOString();
+		const name = opts.site?.replace(/[^\w.-]+/g, "-") || "saved-pages";
+		let files: { name: string; text: string }[];
+		if (opts.format === "csv") {
+			// Excel cuts a cell at 32,767 characters and needs the mark at the start to read accents.
+			files = [{ name: `${name}.csv`, text: `\uFEFF${toCsv([["url", "title", "description", "checked", "text"], ...pages.map((p) => [p.url, p.title, p.description, checked(p), p.markdown.slice(0, 32_000)])])}` }];
+		} else if (opts.format === "json") {
+			files = [{ name: `${name}.json`, text: JSON.stringify(pages.map((p) => ({ url: p.url, title: p.title, description: p.description, checked: checked(p), markdown: p.markdown, links: p.links, structuredData: p.structured })), null, 2) }];
+		} else {
+			const used = new Set<string>();
+			files = pages.map((p) => ({ name: `${fileName(p.url, used)}.md`, text: `# ${p.title}\n\nSource: ${p.url}\nChecked: ${checked(p)}\n\n${p.markdown}\n` }));
+		}
+		return { count: pages.length, where: await this.platform.saveFiles(name, files), files: files.length };
+	}
+
+	async saveTable(name: string, table: Table): Promise<string> {
+		if (!this.platform.saveFiles) throw new Error("Saving files is not available.");
+		return this.platform.saveFiles("tables", [{ name: `${name}.csv`, text: `\uFEFF${toCsv([table.columns, ...table.rows])}` }]);
+	}
+
 	// ---- changes -------------------------------------------------------------------------------
 
 	async changes(input: string) {
@@ -464,6 +535,21 @@ export class Crawler {
 		const now = await this.scrape(url, { maxAgeHours: 0, render: saved?.rendered ? "always" : "auto" });
 		return { first: !saved, comparedWith: saved?.checkedAt, page: now.page, source: now.source, ...(now.before ? diff(now.before.markdown, now.page.markdown) : { added: [], removed: [] }) };
 	}
+}
+
+const onSite = (host: string, site: string) => {
+	const s = site.trim().toLowerCase().replace(/^(\*\.|www\.)/, "");
+	return !!s && (host === s || host.endsWith(`.${s}`));
+};
+
+/** A readable file name for a page, unique within one export. */
+export function fileName(url: string, used: Set<string>): string {
+	const { hostname, pathname, search } = new URL(url);
+	const base = `${hostname}${pathname}${search}`.replace(/[^a-z0-9.]+/gi, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 120);
+	let name = base;
+	for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base}-${i}`;
+	used.add(name.toLowerCase());
+	return name;
 }
 
 /** Has the page changed since the saved copy? Also carries the history forward. */
