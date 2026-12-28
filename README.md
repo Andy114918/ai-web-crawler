@@ -4,6 +4,8 @@
 
 **Your own web crawler, inside your AI tool.** Ask Claude, Cursor, VS Code or any other MCP app to read a page, crawl a site, or tell you what changed. No API key, no credits, no company in the middle.
 
+[![AI Web Crawler MCP server](https://mcprush.com/badge/ai-web-crawler-mcp/card.svg)](https://mcprush.com/to/ai-web-crawler-mcp?ref=badge)
+
 | Tool | What it does |
 |---|---|
 | `scrape` | Reads one page as clean Markdown, without menus and ads. Can also return links and structured data (JSON-LD) |
