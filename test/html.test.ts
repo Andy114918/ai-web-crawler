@@ -33,6 +33,13 @@ describe("HTML to Markdown", () => {
 	it("handles tables and escapes pipes", () => {
 		expect(md("<table><thead><tr><th>Plan</th><th>Price</th></tr></thead><tbody><tr><td>A|B</td><td>$5</td></tr></tbody></table>")).toBe("| Plan | Price |\n| --- | --- |\n| A\\|B | $5 |");
 	});
+	it("keeps columns lined up when cells are merged", () => {
+		expect(md('<table><tr><th rowspan="2">Name</th><th colspan="2">Height</th><th rowspan="2">City</th></tr><tr><th>m</th><th>ft</th></tr><tr><td>A</td><td>1</td><td>3</td><td rowspan="2">Dubai</td></tr><tr><td>B</td><td>2</td><td>6</td></tr></table>'))
+			.toBe("| Name | Height m | Height ft | City |\n| --- | --- | --- | --- |\n| A | 1 | 3 | Dubai |\n| B | 2 | 6 | Dubai |");
+	});
+	it("survives absurd spans", () => {
+		expect(md('<table><tr><td colspan="999999" rowspan="999999">x</td><td>y</td></tr><tr><td>z</td></tr></table>')!.length).toBeLessThan(2000);
+	});
 	it("keeps code indentation", () => {
 		expect(md('<pre><code class="language-py">def f():\n    return  1\n\n\n\nf()</code></pre>')).toBe("```py\ndef f():\n    return  1\n\n\n\nf()\n```");
 	});
