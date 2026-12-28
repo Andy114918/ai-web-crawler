@@ -1,6 +1,6 @@
 {
   "name": "ai-web-crawler",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Your own web crawler for AI tools: scrape, crawl, map and search websites over MCP. No API key, no credits.",
   "keywords": [
     "mcp",

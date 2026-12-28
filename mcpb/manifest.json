@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "ai-web-crawler",
   "display_name": "AI Web Crawler",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read, crawl and search websites from your own computer, and see what changed. No API key.",
   "author": {
     "name": "Anirudh Edupuganti",
@@ -48,6 +48,26 @@
     {
       "name": "check_changes",
       "description": "Show what changed since the last visit"
+    },
+    {
+      "name": "find_data",
+      "description": "Find the public data behind a page that shows a list"
+    },
+    {
+      "name": "get_data",
+      "description": "Read that data again, page after page, and save it"
+    },
+    {
+      "name": "extract_tables",
+      "description": "Pull a page's tables into rows or CSV"
+    },
+    {
+      "name": "screenshot",
+      "description": "Take a picture of a page"
+    },
+    {
+      "name": "export_saved",
+      "description": "Save pages already read as CSV, JSON or Markdown files"
     }
   ],
   "keywords": [

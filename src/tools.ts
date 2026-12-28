@@ -2,7 +2,9 @@
 
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { type Crawler, type Scraped, VERSION } from "./crawler";
+import { type Crawler, fileName, type Scraped, VERSION } from "./crawler";
+import { fieldsOf, pager, type Recipe, type Row, settings } from "./data";
+import { readTables } from "./tables";
 
 const INSTRUCTIONS =
 	"A web crawler that belongs to the user. Use scrape for one page, map to find the right page on a site, crawl to read many pages, then search_saved or scrape to " +
@@ -29,6 +31,26 @@ export function formatPage(r: Scraped, maxChars: number, startAt = 0): string {
 
 const preview = (md: string, n: number) => md.replace(/\]\([^)]*\)/g, "]").replace(/[#*`>|[\]]/g, "").replace(/\s+/g, " ").trim().slice(0, n);
 
+const cut = (v: unknown, n: number) => {
+	const s = String(v ?? "");
+	return s.length > n ? `${s.slice(0, n)}…` : s;
+};
+function rowsTable(rows: Row[], fields: string[], width = 160): string {
+	const line = (c: string[]) => `| ${c.map((x) => x.replace(/\|/g, "\\|").replace(/\s+/g, " ")).join(" | ")} |`;
+	return [line(fields), `|${" --- |".repeat(fields.length)}`, ...rows.map((r) => line(fields.map((f) => cut(r[f], width))))].join("\n");
+}
+function describe(r: Recipe): string {
+	const s = Object.entries(settings(r));
+	const p = pager(r);
+	return [
+		`Records: ${r.count}${r.path.length ? ` (at ${r.path.join(".")})` : ""}`,
+		`Fields: ${r.fields.slice(0, 40).join(", ")}${r.fields.length > 40 ? ", …" : ""}`,
+		r.kind === "embedded" ? "From: data inside the page itself" : r.official ? `From: ${r.official}` : `From: ${r.method} ${cut(r.url.split("?")[0], 200)}`,
+		s.length && `Settings: ${s.slice(0, 20).map(([k, v]) => `${k}=${cut(v, 60)}`).join(", ")}`,
+		p && `Next pages: supported (${p.name})`,
+	].filter(Boolean).join("\n");
+}
+
 async function run(fn: () => Promise<string>) {
 	try {
 		return { content: [{ type: "text" as const, text: await fn() }] };
@@ -37,6 +59,7 @@ async function run(fn: () => Promise<string>) {
 	}
 }
 
+const cleanSite = (site?: string) => site?.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, "") || undefined;
 const url = z.string().max(4000);
 const maxAge = z.number().min(0).max(8760).default(24).describe("Use a saved copy if it is newer than this many hours. 0 always checks the live page (and only downloads it again if it changed, when the site supports that)");
 const render = z.enum(["auto", "always", "never"]).default("auto").describe("Open the page in a real browser: auto does it only when the page looks empty without JavaScript");
@@ -107,6 +130,7 @@ export function createServer(crawler: Crawler): McpServer {
 			include_paths: z.array(z.string().max(200)).max(20).default([]).describe('Only follow paths starting with these, e.g. ["/docs/", "/blog/*/2026"]'),
 			exclude_paths: z.array(z.string().max(200)).max(20).default([]),
 			include_subdomains: z.boolean().default(false),
+			use_sitemap: z.boolean().default(true).describe("When links run out before max_pages, also read pages from the site's sitemap"),
 			max_age_hours: maxAge,
 			preview_chars: z.number().int().min(0).max(10_000).default(300).describe("Text shown per page"),
 		}),
@@ -116,7 +140,7 @@ export function createServer(crawler: Crawler): McpServer {
 		const r = a.crawl_id
 			? await crawler.continueCrawl(a.crawl_id, a.more_pages)
 			: await crawler.startCrawl(a.url!, {
-				maxPages: a.max_pages, maxDepth: a.max_depth, include: a.include_paths, exclude: a.exclude_paths, includeSubdomains: a.include_subdomains, maxAgeHours: a.max_age_hours,
+				maxPages: a.max_pages, maxDepth: a.max_depth, include: a.include_paths, exclude: a.exclude_paths, includeSubdomains: a.include_subdomains, maxAgeHours: a.max_age_hours, sitemap: a.use_sitemap,
 			});
 		const out = [`Crawl ${r.id}: ${r.pages.length} pages read in this step, ${r.done} in total (limit ${r.maxPages}).`];
 		if (!r.finished) out.push(`More to read: call crawl with crawl_id: "${r.id}".`);
@@ -133,8 +157,7 @@ export function createServer(crawler: Crawler): McpServer {
 		inputSchema: z.object({ query: z.string().min(1).max(300), site: z.string().max(253).optional().describe("Only this domain, e.g. example.com"), limit: z.number().int().min(1).max(50).default(10) }),
 		annotations: { readOnlyHint: true, openWorldHint: false },
 	}, (a) => run(async () => {
-		const site = a.site?.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, "");
-		const hits = await crawler.store.search(a.query, site, a.limit);
+		const hits = await crawler.store.search(a.query, cleanSite(a.site), a.limit);
 		if (!hits.length) return "Nothing in the saved pages matches. Use scrape or crawl to read more pages first.";
 		return hits.map((h) => `## ${h.title || h.url}\n${h.url} · checked ${day(h.checkedAt)}\n${h.snippet.replace(/\s+/g, " ")}`).join("\n\n");
 	}));
@@ -150,6 +173,115 @@ export function createServer(crawler: Crawler): McpServer {
 		if (r.source !== "changed since last visit") return `No changes on ${r.page.url} since ${day(r.comparedWith!)}.${r.page.changedAt ? ` It last changed between visits before ${day(r.page.changedAt)}.` : ""}`;
 		const list = (title: string, items: string[]) => (items.length ? `\n## ${title}\n${items.slice(0, 60).map((i) => `- ${i.slice(0, 600)}`).join("\n")}${items.length > 60 ? `\n(and ${items.length - 60} more)` : ""}` : "");
 		return `${r.page.url} changed since ${day(r.comparedWith!)}.${list("Added", r.added)}${list("Removed", r.removed)}${r.added.length + r.removed.length ? "" : "\nOnly the title or the order of the text changed."}`;
+	}));
+
+	server.registerTool("find_data", {
+		title: "Find the data behind a page",
+		description:
+			"Open a page that shows a list (jobs, products, scores, events, prices) and find the public JSON it is built from. Working sources are remembered; read them any time with get_data, " +
+			"which is faster and more complete than reading the page. Public data only: sources that need a key or login are never saved.",
+		inputSchema: z.object({ url, refresh: z.boolean().default(false).describe("Look again even if this page's sources are already known") }),
+		annotations: WEB,
+	}, (a) => run(async () => {
+		const r = await crawler.findData(a.url, a.refresh);
+		if (!r.found.length) return [`No lists of data found behind ${r.page}.`, r.note, "Read it with scrape, or try extract_tables."].filter(Boolean).join("\n");
+		const out = [r.remembered ? `Already known for ${r.page} (refresh: true looks again).` : `Found behind ${r.page}, most relevant first.`];
+		if (r.note) out.push(r.note);
+		for (const f of r.found) {
+			out.push(f.reusable ? `\n## Source ${f.recipe.id}: get_data can read this` : `\n## Can't be fetched directly: ${f.why}`, describe(f.recipe));
+			if (f.sample.length) out.push(`\nFirst records:\n${rowsTable(f.sample, f.recipe.fields.slice(0, 8), 80)}`);
+		}
+		return out.join("\n");
+	}));
+
+	server.registerTool("get_data", {
+		title: "Get data from a known source",
+		description: "Read records from a source found with find_data, always live. Can follow further pages, change the source's settings (such as a search word), and save everything as a file. Without a source, lists the known ones.",
+		inputSchema: z.object({
+			source: z.string().max(20).optional().describe("The id from find_data"),
+			site: z.string().max(253).optional().describe("When listing: only this domain"),
+			fields: z.array(z.string().max(200)).max(40).optional().describe("Columns to return, in order. Default: the first 10"),
+			settings: z.record(z.string().max(200), z.union([z.string().max(1000), z.number(), z.boolean()])).default({}).describe('Settings to change, using the names find_data listed, e.g. {"searchText": "data engineer"}'),
+			pages: z.number().int().min(1).max(50).default(1).describe("How many pages of results to read, when the source supports it"),
+			max_rows: z.number().int().min(1).max(500).default(50).describe("Rows to show. Saved files always have every row"),
+			save: z.enum(["no", "csv", "json"]).default("no").describe("Also save all rows as a file on the user's computer"),
+		}),
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+	}, (a) => run(async () => {
+		if (!a.source) {
+			const known = await crawler.store.recipes({ site: cleanSite(a.site) });
+			return known.length ? known.map((k) => `## Source ${k.id}\nPage: ${k.page}\n${describe(k)}`).join("\n\n") : "No data sources known yet. Use find_data on a page first.";
+		}
+		const r = await crawler.getData(a.source, { set: a.settings, pages: a.pages });
+		if (!r.rows.length) return "The source answered with no records for these settings.";
+		const all = fieldsOf(r.rows);
+		const unknown = (a.fields ?? []).filter((f) => !all.includes(f));
+		const shown = (a.fields ?? all.slice(0, 10)).filter((f) => all.includes(f));
+		if (!shown.length) throw new Error(`None of those fields exist. Available: ${all.join(", ")}`);
+		const saved = a.save === "no" ? undefined : await crawler.saveRows(fileName(r.recipe.page, new Set()), r.rows, a.fields ? shown : all, a.save);
+		return [
+			`${r.rows.length} records from ${r.recipe.page}${r.pagesRead > 1 ? ` (${r.pagesRead} pages)` : ""}${r.rows.length > a.max_rows ? `, first ${a.max_rows} shown` : ""}`,
+			r.repaired && `The site had changed, so the data was found again. The source id is now ${r.recipe.id}.`,
+			r.more && "There may be more: raise pages to continue.",
+			saved && `Saved to: ${saved}`,
+			unknown.length && `Not in this data: ${unknown.join(", ")}`,
+			!a.fields && all.length > shown.length && `Other fields: ${all.slice(10, 60).join(", ")}`,
+			`\n${rowsTable(r.rows.slice(0, a.max_rows), shown)}`,
+		].filter(Boolean).join("\n");
+	}));
+
+	server.registerTool("extract_tables", {
+		title: "Get a page's tables",
+		description: "Return the tables on a page as rows, and optionally save each one as a CSV file on the user's computer.",
+		inputSchema: z.object({
+			url,
+			max_age_hours: maxAge,
+			table: z.number().int().min(1).optional().describe("Only this table (1 is the first)"),
+			max_rows: z.number().int().min(1).max(1000).default(50).describe("Rows to show per table. Saved files always have every row"),
+			save_csv: z.boolean().default(false),
+		}),
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+	}, (a) => run(async () => {
+		const { page } = await crawler.scrape(a.url, { maxAgeHours: a.max_age_hours });
+		const all = readTables(page.markdown).map((t, i) => ({ t, n: i + 1 }));
+		const chosen = a.table ? all.filter((x) => x.n === a.table) : all;
+		if (!chosen.length) return all.length ? `There is no table ${a.table}; the page has ${all.length}.` : "No tables found on this page.";
+		const out = [`${all.length} table${all.length > 1 ? "s" : ""} on ${page.url}`];
+		for (const { t, n } of chosen) {
+			const line = (r: string[]) => `| ${r.map((c) => c.replace(/\|/g, "\\|")).join(" | ")} |`;
+			const saved = a.save_csv ? `\nSaved to: ${await crawler.saveTable(`${fileName(page.url, new Set())}-table-${n}`, t)}` : "";
+			out.push(`\n## Table ${n}${t.heading ? `: ${t.heading}` : ""} (${t.rows.length} rows)${saved}\n\n${[line(t.columns), `|${" --- |".repeat(t.columns.length)}`, ...t.rows.slice(0, a.max_rows).map(line)].join("\n")}`);
+		}
+		return out.join("\n");
+	}));
+
+	server.registerTool("screenshot", {
+		title: "Take a screenshot",
+		description: "See a page as a picture, for charts, layout and images that text can't show. Uses the installed Chrome or Edge, without the user's logins.",
+		inputSchema: z.object({ url, width: z.number().int().min(320).max(1920).default(1280), height: z.number().int().min(300).max(4000).default(900).describe("Make it taller to see further down the page") }),
+		annotations: WEB,
+	}, async (a) => {
+		try {
+			const shot = await crawler.screenshot(a.url, { width: a.width, height: a.height });
+			return { content: [{ type: "text" as const, text: `${shot.url} at ${a.width}×${a.height}` }, { type: "image" as const, data: Buffer.from(shot.data).toString("base64"), mimeType: shot.mimeType }] };
+		} catch (err) {
+			return { content: [{ type: "text" as const, text: err instanceof Error ? err.message : String(err) }], isError: true };
+		}
+	});
+
+	server.registerTool("export_saved", {
+		title: "Export saved pages",
+		description: "Save pages the crawler has already read as files on the user's computer: one CSV or JSON file, or a folder of Markdown files. Crawl first, then export.",
+		inputSchema: z.object({
+			site: z.string().max(253).optional().describe("Only this domain, e.g. example.com. Leave out for everything"),
+			path: z.string().max(200).optional().describe('Only paths starting with this, e.g. "/docs/"'),
+			format: z.enum(["csv", "json", "markdown"]).default("csv"),
+			limit: z.number().int().min(1).max(5000).default(1000),
+		}),
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+	}, (a) => run(async () => {
+		const r = await crawler.exportSaved({ site: cleanSite(a.site), path: a.path, format: a.format, limit: a.limit });
+		return `Exported ${r.count} page${r.count > 1 ? "s" : ""} to ${r.where}`;
 	}));
 
 	return server;

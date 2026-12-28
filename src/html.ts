@@ -75,7 +75,8 @@ class Markdown {
 		if (this.skip(n)) return "";
 		const name = n.name!;
 		if (/^h[1-6]$/.test(name)) {
-			const t = this.inline(n);
+			// Drop the little "link to this section" marks documentation sites add.
+			const t = this.inline(n).replace(/\s*\[(?:¶|#|§|🔗|permalink[^\]]*|link to this (?:heading|section))\]\([^)]*\)/gi, "").replace(/\s*¶$/, "").trim();
 			return t ? `\n\n${"#".repeat(Number(name[1]))} ${t}\n\n` : "";
 		}
 		switch (name) {
@@ -85,7 +86,8 @@ class Markdown {
 				return "\n\n---\n\n";
 			case "a": {
 				// Inside a link, a picture is just its label: nested ![..](..) is noise to a reader.
-				const t = squash(this.children(n).replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1 "));
+				// Whole cards are often one link: keep their parts apart, and headings can't live inside a link.
+				const t = squash(tidy(this.children(n).replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1 ")).replace(/^#{1,6} /gm, "").replace(/\n{2,}/g, " – "));
 				const href = safeUrl(n.attribs?.href, this.base);
 				if (!t) return "";
 				const pad = (n.children ?? []).length && /\s$/.test(text(n)) ? " " : "";
@@ -149,17 +151,44 @@ class Markdown {
 	table(n: Node): string {
 		const rows: string[][] = [];
 		let nested = false;
+		let headerRows = 1;
+		/** Cells from earlier rows that reach down into this one (rowspan), by column. */
+		const carried = new Map<number, { text: string; left: number }>();
+		const span = (d: Node, name: string, max: number) => Math.min(Math.max(Number.parseInt(d.attribs?.[name] ?? "1", 10) || 1, 1), max);
 		const walk = (x: Node) => {
 			for (const c of x.children ?? []) {
 				if (c.name === "table") nested = true;
 				else if (c.name === "tr" && !this.skip(c)) {
 					const cells = (c.children ?? []).filter((d) => d.name === "td" || d.name === "th");
 					if (cells.some((d) => find(d, (e) => e.name === "table"))) nested = true;
-					rows.push(cells.map((d) => this.inline(d).replace(/\|/g, "\\|")));
+					// "Height" above "m" and "ft": the headings are as many rows deep as the tallest heading cell.
+					if (!rows.length && cells.length && cells.every((d) => d.name === "th")) headerRows = Math.min(Math.max(...cells.map((d) => span(d, "rowspan", 5))), 5);
+					const row: string[] = [];
+					const fill = () => {
+						for (let above = carried.get(row.length); above; above = carried.get(row.length)) {
+							if (--above.left === 0) carried.delete(row.length);
+							row.push(above.text);
+						}
+					};
+					fill();
+					for (const d of cells) {
+						const t = this.inline(d).replace(/\|/g, "\\|");
+						const down = span(d, "rowspan", 1000);
+						for (let i = span(d, "colspan", 50); i > 0; i--) {
+							if (down > 1) carried.set(row.length, { text: t, left: down - 1 });
+							row.push(t);
+							fill();
+						}
+					}
+					rows.push(row);
 				} else walk(c);
 			}
 		};
 		walk(n);
+		if (headerRows > 1 && rows.length > headerRows) {
+			const top = rows.splice(0, headerRows);
+			rows.unshift(Array.from({ length: Math.max(...top.map((r) => r.length)) }, (_, i) => [...new Set(top.map((r) => r[i] ?? "").filter(Boolean))].join(" ")));
+		}
 		const width = Math.max(0, ...rows.map((r) => r.length));
 		// One column or tables in tables means layout, not data.
 		if (nested || width < 2) return `\n\n${this.children(n)}\n\n`;
@@ -181,7 +210,7 @@ function find(n: Node, test: (n: Node) => boolean): Node | undefined {
 function tidy(md: string): string {
 	return md
 		.split(/(^```[\s\S]*?^```$)/m)
-		.map((part, i) => (i % 2 ? part : part.replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+(?=\S)(?![-\d>])/g, "\n").replace(/ {2,}(?=\S)(?![-\d])/g, " ").replace(/\n{3,}/g, "\n\n")))
+		.map((part, i) => (i % 2 ? part : part.replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+(?=\S)(?![-\d>])/g, "\n").replace(/ {2,}(?=\S)(?![-\d])/g, " ").replace(/\n{3,}/g, "\n\n").replace(/(\]\([^()\s]*\))(?=!?\[)/g, "$1 ")))
 		.join("")
 		.trim();
 }

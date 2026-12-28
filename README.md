@@ -14,6 +14,13 @@
 | `map` | Lists a site's pages from its sitemaps, without reading them all |
 | `search_saved` | Full-text search over everything you've already read |
 | `check_changes` | Shows which text was added or removed since the last visit |
+| `find_data` | Finds the public data (JSON) behind a page that shows a list, such as jobs, products or events, and remembers it |
+| `get_data` | Reads that data again in one step, page after page, with filters, and can save it as CSV or JSON |
+| `extract_tables` | Pulls a page's tables into rows, and can save them as CSV |
+| `screenshot` | Takes a picture of a page, for charts and layouts |
+| `export_saved` | Saves the pages you've read as CSV, JSON or Markdown files |
+
+Stack Overflow, Hacker News, npm and GitHub repositories are read through their free official APIs. RSS and Atom feeds work too.
 
 Pages are saved on your computer, so asking again is instant. When a saved copy gets old, the crawler asks the site whether the page changed and downloads it again only if it did (on sites that support that).
 
@@ -99,7 +106,15 @@ node dist/crawler.mjs scrape https://example.com
 
 You should see a short page titled "Example Domain".
 
-**3. Connect your AI app.** Everywhere below, replace the path with the full path to **your** `crawler.mjs`. On Windows, write each `\` twice inside JSON files.
+**3. Connect your AI app.** For Claude Code, Cursor and VS Code, one command does it, and backs up any settings file it changes:
+
+```bash
+node dist/crawler.mjs setup
+```
+
+Add `--dry-run` to see what it would do first. It also prints the exact text to paste for Claude Desktop. To do it by hand instead:
+
+Everywhere below, replace the path with the full path to **your** `crawler.mjs`. On Windows, write each `\` twice inside JSON files.
 
 <details open>
 <summary><b>Claude Desktop</b></summary>
@@ -188,6 +203,7 @@ Add a local (stdio) server with the command `node` and one argument: the full pa
 - *Use web-crawler to list the pages on example.com about pricing.*
 - *Use web-crawler to check what changed on example.com/careers since last time.*
 - *Search my saved pages for "refund policy".*
+- *Use web-crawler to find the data behind jobs.ashbyhq.com/example and save every open job as CSV.*
 
 Say "web-crawler" by name if your AI app also has its own web tools.
 
@@ -219,6 +235,7 @@ node dist/crawler.mjs map https://example.com pricing
 - **Ignore robots.txt.** Sites can say which pages crawlers may read, and this one listens, keeps to their requested pace, and says who it is (`AIWebCrawler`).
 - **Get past logins, paywalls, CAPTCHAs or bot checks.** Some big sites, LinkedIn for one, refuse crawlers. You'll get a plain message saying so.
 - **Search the web.** It reads addresses you or your AI give it; most AI tools already have web search to find them.
+- **Use private data.** `find_data` works signed out and only remembers public data. If a page gets its data with a key or a session, it tells you and leaves it alone.
 - **Reach your private network.** Local and internal addresses are refused.
 
 You're responsible for how you use it: check a site's terms before crawling a lot of it or republishing its content.
@@ -229,7 +246,22 @@ You're responsible for how you use it: check a site's terms before crawling a lo
 |---|---|
 | `CRAWLER_DATA` | Folder for saved pages. Default: `.ai-web-crawler` in your home folder. Delete the folder to forget everything |
 | `CRAWLER_BROWSER` | Path to a Chromium-based browser, or `off` to never use one |
+| `CRAWLER_EXPORTS` | Folder for exported files. Default: `ai-web-crawler-exports` in your home folder |
 | `HTTPS_PROXY` | Used if your network needs a proxy |
+
+### Your own site rules
+
+To limit what the crawler may read, create `rules.json` in the `.ai-web-crawler` folder, then restart your AI app. Every part is optional, and subdomains are included:
+
+```json
+{
+  "never": ["example.com"],
+  "only": ["docs.python.org", "wikipedia.org"],
+  "delaySeconds": { "smallsite.org": 5 }
+}
+```
+
+These add to each site's robots.txt; they can't switch it off.
 
 ### Pages built with JavaScript
 
@@ -241,6 +273,12 @@ If a page looks empty without JavaScript, the crawler opens it in your installed
 src/crawler.ts   the engine: fetching, robots.txt, saving, crawl, map, changes
 src/html.ts      HTML to Markdown
 src/store.ts     saved pages and search (SQLite)
+src/data.ts      finding and reading the data behind pages
+src/browser.ts   listening to a page in Chrome or Edge
+src/official.ts  sites read through their own API
+src/feed.ts      RSS and Atom
+src/tables.ts    tables and CSV
+src/setup.ts     the setup command
 src/tools.ts     the MCP tools
 src/node.ts      network, browser and PDF parts
 src/cli.ts       starts the MCP server, and the command-line tool

@@ -125,6 +125,21 @@ describe("crawl", () => {
 		for (let i = 0; i < 9 && !r.finished; i++) titles.push(...(r = await w.crawler.continueCrawl(r.id)).pages.map((p) => p.page.title));
 		expect(titles.sort()).toEqual(["A", "B", "Deep", "Deeper", "Home"]);
 	});
+	it("reads sitemap pages that nothing links to, once links run out", async () => {
+		const routes = { ...site(), [`${S}/sitemap.xml`]: `<urlset><url><loc>${S}/orphan</loc></url><url><loc>${S}/a</loc></url><url><loc>https://other.com/z</loc></url></urlset>`, [`${S}/orphan`]: page("Orphan") };
+		const titles = async (o: object) => (await fakeWeb(routes).crawler.startCrawl(S, { maxPages: 50, ...o })).pages.map((p) => p.page.title).sort();
+		expect(await titles({})).toEqual(["A", "B", "Deep", "Deeper", "Home", "Orphan"]);
+		expect(await titles({ sitemap: false })).not.toContain("Orphan");
+		expect(await titles({ maxDepth: 0 })).toEqual(["Home"]);
+	});
+	it("tries a busy site once more, but not when asked to stay away longer", async () => {
+		let hits = 0;
+		const busy = (retry: string) => fakeWeb({ [`${S}/a`]: () => (hits++ ? page("A") : { status: 503, headers: { "retry-after": retry } }) });
+		expect((await busy("3").crawler.scrape(`${S}/a`)).page.title).toBe("A");
+		hits = 0;
+		await expect(busy("600").crawler.scrape(`${S}/a`)).rejects.toThrow(/503/);
+		expect(hits).toBe(1);
+	});
 	it("honours crawl-delay", async () => {
 		const w = fakeWeb({ ...site(), [`${S}/robots.txt`]: "User-agent: *\nCrawl-delay: 5" });
 		const t = w.clock.now;
