@@ -106,10 +106,15 @@ export async function capture(browser: string, args: string[], url: string, limi
 			while (Date.now() < until && !(loaded && Date.now() - quietSince > ms && (open.size === 0 || Date.now() - quietSince > ms * 3))) await new Promise((r) => setTimeout(r, 100));
 		};
 		await quiet(1200, deadline - 6000);
-		// Lists often load when they scroll into view.
-		await page("Runtime.evaluate", { expression: "window.scrollTo(0, document.body ? document.body.scrollHeight : 0)" }).catch(() => {});
+		// Lists often load when they scroll into view. The page notices the scroll when it next redraws, which can take
+		// seconds on a slow computer, so wait for two redraws rather than for a fixed time.
+		const redrawn = page("Runtime.evaluate", {
+			expression: "new Promise((done) => { scrollTo(0, document.body ? document.body.scrollHeight : 0); requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 100))); })",
+			awaitPromise: true,
+		}).catch(() => {});
+		await Promise.race([redrawn, new Promise((r) => setTimeout(r, Math.max(1000, Math.min(8000, deadline - Date.now()))))]);
 		quietSince = Date.now();
-		await quiet(1000, Math.min(deadline, Date.now() + 5000));
+		await quiet(1000, Math.max(Date.now() + 2000, Math.min(deadline, Date.now() + 5000)));
 		await Promise.all(bodies);
 		const { result } = await page("Runtime.evaluate", { expression: "JSON.stringify([location.href, document.documentElement.outerHTML])", returnByValue: true });
 		const [finalUrl, html] = JSON.parse(result.value) as [string, string];

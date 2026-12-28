@@ -13,7 +13,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/Andy114918/ai-web-crawler/releases/download/v0.2.0/ai-web-crawler.mcpb",
       "version": "0.2.0",
-      "fileSha256": "d730453d84068629c4da2d14a108f2fbabdb76308a3820b1ed34ae2fbb12ddab",
+      "fileSha256": "a138d51be4967b0d72af2d8f2cb405240b2a1d1e5f159f5c3b492e564e392f64",
       "transport": {
         "type": "stdio"
       },
